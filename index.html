@@ -333,7 +333,7 @@
       `).join('') || '<p class="text-center text-slate-400">No hay perfiles todavía.</p>'
     }
 
-    function pickMember(id) { auth.selected = auth.members.find((m) => m.id === id); auth.pin = ''; showAuth('pin') }
+    function pickMember(id) { const m = auth.members.find((x) => x.id === id); if (!m) return; auth.selected = m; auth.pin = ''; showAuth('pin') }
 
     function renderAuthPin() {
       const m = auth.selected
@@ -385,11 +385,15 @@
 
     function showErr(id, msg) { const el = document.getElementById(id); el.textContent = msg; el.classList.remove('hidden') }
 
+    function showApp() {
+      $('#authOverlay').classList.add('hidden')
+      $('#app').classList.remove('hidden')
+    }
+
     async function enterApp(token) {
       TOKEN = token
       localStorage.setItem(TOKEN_KEY, token)
-      $('#authOverlay').classList.add('hidden')
-      $('#app').classList.remove('hidden')
+      showApp()
       await loadData()
       maybeShowTutorial()
     }
@@ -1211,6 +1215,7 @@
         try {
           DATA = await api('/bootstrap')
           renderAll()
+          showApp()
           connectSSE()
           maybeShowTutorial()
           return
