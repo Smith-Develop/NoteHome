@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+# NoteHome es un panel privado de familia; no hay contenido público que indexar.

@@ -1,0 +1,1171 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Panel Hogar — Compras, Tareas y Gastos</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+  <meta name="theme-color" content="#0F172A" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <link rel="stylesheet" href="/tailwind.css" />
+  <style>
+    * { -webkit-tap-highlight-color: transparent; user-select: none; }
+    input, select, textarea { user-select: text; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background-color: #f1f5f9; color: #0f172a; }
+    .tap-card { transition: transform 0.14s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.14s ease; }
+    .tap-card:active { transform: scale(0.97); }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    @keyframes slideUp { from { transform: translateY(100%); opacity: 0.5; } to { transform: translateY(0); opacity: 1; } }
+    .animate-sheet { animation: slideUp 0.22s cubic-bezier(0.16, 1, 0.3, 1); }
+    .avatar { display: inline-flex; align-items: center; justify-content: center; border-radius: 9999px; font-weight: 800; color: #fff; flex: 0 0 auto; }
+    .toast { position: fixed; left: 50%; bottom: 100px; transform: translateX(-50%); z-index: 100; max-width: 90%; padding: 10px 16px; border-radius: 14px; background: #0f172a; color: #fff; font-size: 0.82rem; font-weight: 700; box-shadow: 0 12px 30px -12px rgba(0,0,0,.4); animation: slideUp .25s ease; }
+    .toast--error { background: #dc2626; }
+    .toast--ok { background: #059669; }
+  </style>
+</head>
+<body class="min-h-screen flex justify-center bg-slate-200">
+
+  <!-- ============ ACCESO (código · perfil · PIN · crear hogar) ============ -->
+  <div id="authOverlay" class="fixed inset-0 z-50 bg-slate-50 flex items-start justify-center overflow-y-auto">
+    <div class="w-full max-w-md min-h-screen bg-slate-50 px-6 pt-14 pb-10">
+      <div class="text-center mb-6" id="authHeader">
+        <div class="w-14 h-14 mx-auto rounded-2xl bg-slate-900 text-white flex items-center justify-center text-2xl shadow-lg mb-3">🏠</div>
+        <h1 class="text-2xl font-extrabold text-slate-900" id="authTitle">Panel Hogar</h1>
+        <p class="text-sm text-slate-500 mt-1" id="authSub">Tu casa, en sintonía.</p>
+      </div>
+
+      <!-- paso: bienvenida -->
+      <div id="authWelcome" class="text-center">
+        <div class="w-24 h-24 mx-auto rounded-3xl bg-slate-900 text-white flex items-center justify-center text-5xl shadow-xl mb-5">🏠</div>
+        <h1 class="text-3xl font-extrabold text-slate-900 leading-tight">Panel Hogar</h1>
+        <p class="text-slate-500 mt-2">Tareas, compras y gastos a medias. Quién hizo qué, sin líos.</p>
+        <div class="grid grid-cols-3 gap-2 mt-6">
+          <div class="bg-white rounded-2xl p-3 shadow-sm border border-slate-100"><div class="text-2xl">✅</div><p class="text-xs font-bold mt-1 text-slate-600">Tareas</p></div>
+          <div class="bg-white rounded-2xl p-3 shadow-sm border border-slate-100"><div class="text-2xl">🛒</div><p class="text-xs font-bold mt-1 text-slate-600">Compras</p></div>
+          <div class="bg-white rounded-2xl p-3 shadow-sm border border-slate-100"><div class="text-2xl">🧾</div><p class="text-xs font-bold mt-1 text-slate-600">Gastos</p></div>
+        </div>
+        <div class="space-y-3 mt-8">
+          <button onclick="showAuth('code')" class="w-full py-4 rounded-2xl bg-slate-900 text-white font-extrabold text-lg active:scale-[0.98]">Entrar</button>
+          <button onclick="showCreateHousehold()" class="w-full py-4 rounded-2xl bg-white border-2 border-slate-200 text-slate-800 font-extrabold text-lg active:scale-[0.98]">Crear mi casa</button>
+        </div>
+        <p class="text-xs text-slate-400 mt-6">Sin anuncios · Sin rastreo · Tus datos, en tu servidor</p>
+      </div>
+
+      <!-- paso: código -->
+      <div id="authCode" class="space-y-4 hidden">
+        <label class="block">
+          <span class="text-xs font-bold text-slate-600 mb-1 block">Código del hogar</span>
+          <input id="codeInput" type="text" autocomplete="off" placeholder="Ej. CASA-DEMO"
+            class="w-full bg-white border-2 border-slate-200 rounded-2xl px-4 py-3.5 text-lg font-bold tracking-[0.2em] uppercase focus:outline-none focus:border-slate-900" />
+        </label>
+        <button onclick="lookupCode()" class="w-full py-3.5 rounded-2xl bg-slate-900 text-white font-extrabold active:scale-[0.98]">Entrar</button>
+        <p class="text-center text-sm text-slate-500">¿Aún no tenéis casa?</p>
+        <button onclick="showCreateHousehold()" class="w-full py-3 rounded-2xl bg-slate-100 text-slate-700 font-bold active:scale-[0.98]">Crear un hogar nuevo</button>
+        <p id="codeError" class="text-sm text-rose-600 font-semibold text-center hidden"></p>
+      </div>
+
+      <!-- paso: perfil -->
+      <div id="authMembers" class="space-y-3 hidden">
+        <p class="text-sm text-slate-500 text-center mb-4">¿Quién eres? Elige tu perfil.</p>
+        <div id="authMemberList" class="space-y-2"></div>
+        <button onclick="authBackToCode()" class="w-full py-2.5 text-slate-500 font-bold">← Cambiar de hogar</button>
+      </div>
+
+      <!-- paso: PIN -->
+      <div id="authPin" class="hidden">
+        <div id="authPinHead" class="text-center mb-5"></div>
+        <input id="pinInput" type="password" inputmode="numeric" readonly placeholder="••••"
+          class="w-full text-center text-3xl font-black tracking-[0.4em] bg-white border-2 border-slate-200 rounded-2xl py-4 mb-4 focus:outline-none" />
+        <div id="pinPad" class="grid grid-cols-3 gap-2.5 max-w-xs mx-auto"></div>
+        <p id="pinError" class="text-sm text-rose-600 font-semibold text-center mt-3 hidden"></p>
+        <button onclick="authBackToMembers()" class="w-full py-2.5 text-slate-500 font-bold mt-4">← Elegir otro perfil</button>
+      </div>
+
+      <!-- paso: crear hogar -->
+      <div id="authCreate" class="space-y-4 hidden">
+        <label class="block">
+          <span class="text-xs font-bold text-slate-600 mb-1 block">Nombre del hogar</span>
+          <input id="createHouseName" type="text" placeholder="Ej. Casa García" class="w-full bg-white border-2 border-slate-200 rounded-2xl px-4 py-3.5 font-bold focus:outline-none focus:border-slate-900" />
+        </label>
+        <label class="block">
+          <span class="text-xs font-bold text-slate-600 mb-1 block">Tu nombre</span>
+          <input id="createName" type="text" placeholder="Ej. Andrés" class="w-full bg-white border-2 border-slate-200 rounded-2xl px-4 py-3.5 font-bold focus:outline-none focus:border-slate-900" />
+        </label>
+        <label class="block">
+          <span class="text-xs font-bold text-slate-600 mb-1 block">Tu PIN (4–6 dígitos)</span>
+          <input id="createPin" type="password" inputmode="numeric" placeholder="••••" maxlength="6" class="w-full bg-white border-2 border-slate-200 rounded-2xl px-4 py-3.5 text-xl font-bold tracking-[0.3em] focus:outline-none focus:border-slate-900" />
+        </label>
+        <button onclick="submitCreateHousehold()" class="w-full py-3.5 rounded-2xl bg-slate-900 text-white font-extrabold active:scale-[0.98]">Crear hogar</button>
+        <button onclick="authBackToCode()" class="w-full py-2.5 text-slate-500 font-bold">← Volver</button>
+        <p id="createError" class="text-sm text-rose-600 font-semibold text-center hidden"></p>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ PANEL ============ -->
+  <div id="app" class="w-full max-w-md bg-slate-50 min-h-screen shadow-2xl flex flex-col relative pb-24 hidden">
+
+    <!-- Header & Selector de Perfil -->
+    <header class="bg-white border-b border-slate-200/80 px-4 pt-4 pb-3 sticky top-0 z-20">
+      <div class="flex items-center justify-between mb-3">
+        <div>
+          <span class="text-[11px] font-bold uppercase tracking-wider text-indigo-600">Panel Compartido</span>
+          <h1 class="text-xl font-extrabold text-slate-900 leading-tight" id="houseName">Nuestro Hogar</h1>
+        </div>
+        <button onclick="openSettings()" title="Familia y ajustes"
+          class="w-10 h-10 rounded-xl bg-slate-100 text-slate-600 flex items-center justify-center active:bg-slate-200">
+          ⚙️
+        </button>
+      </div>
+      <div class="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5" id="profileBar"></div>
+    </header>
+
+    <main class="flex-1 px-4 pt-4 space-y-5">
+      <section class="grid grid-cols-2 gap-3" id="navCards">
+        <button onclick="switchTab('compras')" id="card-compras" class="tap-card text-left p-4 rounded-3xl bg-white border-2 border-transparent shadow-sm flex flex-col justify-between min-h-[118px]">
+          <div class="flex items-center justify-between w-full">
+            <div class="w-11 h-11 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center">🛒</div>
+            <span id="badge-compras" class="text-xs font-extrabold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700">0</span>
+          </div>
+          <div class="mt-3"><p class="font-extrabold text-base text-slate-900">Compras</p><p id="sub-compras" class="text-xs text-slate-500 font-medium">Todo al día</p></div>
+        </button>
+        <button onclick="switchTab('tareas')" id="card-tareas" class="tap-card text-left p-4 rounded-3xl bg-white border-2 border-transparent shadow-sm flex flex-col justify-between min-h-[118px]">
+          <div class="flex items-center justify-between w-full">
+            <div class="w-11 h-11 rounded-2xl bg-blue-100 text-blue-600 flex items-center justify-center">✅</div>
+            <span id="badge-tareas" class="text-xs font-extrabold px-2.5 py-1 rounded-full bg-blue-50 text-blue-700">0</span>
+          </div>
+          <div class="mt-3"><p class="font-extrabold text-base text-slate-900">Tareas</p><p id="sub-tareas" class="text-xs text-slate-500 font-medium">Sin pendientes</p></div>
+        </button>
+        <button onclick="switchTab('gastos')" id="card-gastos" class="tap-card text-left p-4 rounded-3xl bg-white border-2 border-transparent shadow-sm flex flex-col justify-between min-h-[118px]">
+          <div class="flex items-center justify-between w-full">
+            <div class="w-11 h-11 rounded-2xl bg-amber-100 text-amber-600 flex items-center justify-center">🧾</div>
+            <span id="badge-gastos" class="text-xs font-extrabold px-2.5 py-1 rounded-full bg-amber-50 text-amber-700">0 €</span>
+          </div>
+          <div class="mt-3"><p class="font-extrabold text-base text-slate-900">Facturas</p><p id="sub-gastos" class="text-xs text-slate-500 font-medium">Cuentas claras</p></div>
+        </button>
+        <button onclick="switchTab('actividad')" id="card-actividad" class="tap-card text-left p-4 rounded-3xl bg-white border-2 border-transparent shadow-sm flex flex-col justify-between min-h-[118px]">
+          <div class="flex items-center justify-between w-full">
+            <div class="w-11 h-11 rounded-2xl bg-purple-100 text-purple-600 flex items-center justify-center">🕐</div>
+            <span id="badge-actividad" class="text-xs font-extrabold px-2.5 py-1 rounded-full bg-purple-50 text-purple-700">0</span>
+          </div>
+          <div class="mt-3"><p class="font-extrabold text-base text-slate-900">Actividad</p><p class="text-xs text-slate-500 font-medium">Quién hizo qué</p></div>
+        </button>
+      </section>
+
+      <section id="viewContainer" class="space-y-4 pb-6"></section>
+    </main>
+
+    <div class="fixed bottom-5 w-full max-w-md px-4 pointer-events-none flex justify-end z-30">
+      <button onclick="openCreateModal()" class="pointer-events-auto w-14 h-14 rounded-2xl bg-slate-900 text-white shadow-xl flex items-center justify-center active:scale-95 transition">＋</button>
+    </div>
+  </div>
+
+  <!-- ============ HOJA CREAR / EDITAR ============ -->
+  <div id="modalOverlay" class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-40 hidden items-end justify-center">
+    <div class="bg-white w-full max-w-md rounded-t-3xl p-5 max-h-[90vh] overflow-y-auto animate-sheet shadow-2xl">
+      <div class="flex items-center justify-between pb-3 border-b border-slate-100">
+        <h2 id="modalTitle" class="text-lg font-extrabold text-slate-900">Añadir</h2>
+        <button onclick="closeModal()" class="w-9 h-9 rounded-full bg-slate-100 text-slate-600 font-bold">✕</button>
+      </div>
+      <div id="modalBody" class="pt-4 space-y-4"></div>
+    </div>
+  </div>
+
+  <!-- ============ HOJA FAMILIA / AJUSTES ============ -->
+  <div id="settingsOverlay" class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-40 hidden items-end justify-center">
+    <div class="bg-white w-full max-w-md rounded-t-3xl p-5 max-h-[90vh] overflow-y-auto animate-sheet shadow-2xl">
+      <div class="flex items-center justify-between pb-3 border-b border-slate-100">
+        <h2 class="text-lg font-extrabold text-slate-900">Familia y ajustes</h2>
+        <button onclick="closeSettings()" class="w-9 h-9 rounded-full bg-slate-100 text-slate-600 font-bold">✕</button>
+      </div>
+      <div id="settingsBody" class="pt-4 space-y-4"></div>
+    </div>
+  </div>
+
+  <!-- ============ TUTORIAL / ONBOARDING ============ -->
+  <div id="tutorialOverlay" class="fixed inset-0 bg-slate-900/60 z-50 hidden items-center justify-center p-6">
+    <div class="w-full max-w-md bg-white rounded-3xl p-8 text-center shadow-2xl">
+      <div id="tutorialSlide"></div>
+      <div id="tutorialDots" class="flex justify-center gap-1.5 mt-6"></div>
+      <div class="flex items-center justify-between mt-6">
+        <button id="tutorialPrev" onclick="tutorialPrev()" class="px-4 py-2.5 rounded-xl text-slate-500 font-bold hidden">←</button>
+        <button onclick="skipTutorial()" class="px-4 py-2.5 rounded-xl text-slate-400 font-bold text-sm">Saltar</button>
+        <button id="tutorialNext" onclick="tutorialNext()" class="px-6 py-2.5 rounded-xl bg-slate-900 text-white font-extrabold">Siguiente</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toastHost"></div>
+
+  <script>
+    // =========================================================
+    // 1. UTILIDADES
+    // =========================================================
+    const $ = (s) => document.querySelector(s)
+    const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+    const money = (n) => (Number(n) || 0).toFixed(2) + ' €'
+    const money0 = (n) => Math.round(Number(n) || 0) + ' €'
+
+    function initials(name) {
+      const p = String(name || '?').trim().split(/\s+/).filter(Boolean)
+      if (!p.length) return '?'
+      if (p.length === 1) return p[0].slice(0, 2).toUpperCase()
+      return (p[0][0] + p[p.length - 1][0]).toUpperCase()
+    }
+    function readableText(hex) {
+      const c = (hex || '#2563EB').replace('#', '')
+      const full = c.length === 3 ? c.split('').map((x) => x + x).join('') : c
+      const r = parseInt(full.slice(0, 2), 16), g = parseInt(full.slice(2, 4), 16), b = parseInt(full.slice(4, 6), 16)
+      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+      return lum > 160 ? '#0f172a' : '#ffffff'
+    }
+    function avatar(m, size) {
+      const s = size || 34
+      const fg = readableText(m && m.color)
+      return `<span class="avatar" style="width:${s}px;height:${s}px;font-size:${Math.round(s * 0.36)}px;background:${esc(m && m.color) || '#2563EB'};color:${fg}">${esc(initials(m && m.name))}</span>`
+    }
+    function relTime(iso) {
+      if (!iso) return ''
+      const mins = Math.round((Date.now() - new Date(iso).getTime()) / 60000)
+      if (mins < 1) return 'ahora mismo'
+      if (mins < 60) return `hace ${mins} min`
+      const h = Math.round(mins / 60)
+      if (h < 24) return `hace ${h} h`
+      const d = Math.round(h / 24)
+      if (d === 1) return 'ayer'
+      return `hace ${d} días`
+    }
+
+    const CAT_LABEL = { casa: 'Casa', cocina: 'Cocina', bebe: 'Bebé', escuela: 'Escuela', salud: 'Salud', mascotas: 'Mascotas', compras: 'Compras', otros: 'Otros' }
+    const SHOP_LABEL = { frutas: 'Frutas', verduras: 'Verduras', lacteos: 'Lácteos y huevos', panaderia: 'Panadería', carnes: 'Carnes y pescado', bebe: 'Bebé', limpieza: 'Limpieza', despensa: 'Despensa', otros: 'Otros' }
+    const REC_LABEL = { none: 'Puntual', daily: 'Diaria', weekdays: 'L–V', weekly: 'Semanal', monthly: 'Mensual', custom: 'Cada X días' }
+    const MEMBER_COLORS = ['#2563EB', '#E11D48', '#059669', '#D97706', '#7C3AED', '#0891B2', '#DB2777', '#4D7C0F']
+
+    function toast(msg, tone) {
+      const host = $('#toastHost')
+      const el = document.createElement('div')
+      el.className = 'toast ' + (tone === 'error' ? 'toast--error' : tone === 'ok' ? 'toast--ok' : '')
+      el.textContent = msg
+      host.appendChild(el)
+      setTimeout(() => el.remove(), 3600)
+    }
+
+    // =========================================================
+    // 2. API
+    // =========================================================
+    const TOKEN_KEY = 'notehome.token'
+    let TOKEN = localStorage.getItem(TOKEN_KEY)
+    let DATA = null
+    let currentTab = 'compras'
+    let deferredInstallPrompt = null
+
+    async function api(path, { method = 'GET', body } = {}) {
+      const headers = {}
+      if (body !== undefined) headers['Content-Type'] = 'application/json'
+      if (TOKEN) headers['Authorization'] = 'Bearer ' + TOKEN
+      let res
+      try {
+        res = await fetch('/api' + path, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined })
+      } catch {
+        throw new Error('Sin conexión con el servidor.')
+      }
+      const text = await res.text()
+      let data = null
+      try { data = text ? JSON.parse(text) : null } catch { data = null }
+      if (res.status === 401) { doLogoutLocal(); throw new Error('Sesión caducada. Vuelve a entrar.') }
+      if (!res.ok) throw new Error((data && data.error) || 'No se pudo completar la acción.')
+      return data
+    }
+
+    // =========================================================
+    // 3. ACCESO
+    // =========================================================
+    const auth = { step: 'code', household: null, members: [], selected: null, pin: '' }
+
+    function showAuth(step) {
+      auth.step = step || 'welcome'
+      $('#app').classList.add('hidden')
+      $('#authOverlay').classList.remove('hidden')
+      $('#authHeader').classList.toggle('hidden', step === 'welcome')
+      $('#authWelcome').classList.toggle('hidden', step !== 'welcome')
+      $('#authCode').classList.toggle('hidden', step !== 'code')
+      $('#authMembers').classList.toggle('hidden', step !== 'members')
+      $('#authPin').classList.toggle('hidden', step !== 'pin')
+      $('#authCreate').classList.toggle('hidden', step !== 'create')
+      $('#codeError').classList.add('hidden')
+      $('#pinError').classList.add('hidden')
+      $('#createError').classList.add('hidden')
+      if (step === 'code') setTimeout(() => $('#codeInput').focus(), 100)
+      if (step === 'members') renderAuthMembers()
+      if (step === 'pin') renderAuthPin()
+      if (step === 'create') setTimeout(() => $('#createHouseName').focus(), 100)
+    }
+
+    function authBackToCode() { auth.selected = null; auth.pin = ''; showAuth('code') }
+    function authBackToMembers() { auth.pin = ''; showAuth('members') }
+
+    async function lookupCode() {
+      const code = $('#codeInput').value.trim().toUpperCase()
+      if (!code) return showErr('codeError', 'Escribe el código del hogar.')
+      try {
+        const found = await api('/households/lookup?code=' + encodeURIComponent(code), {})
+        auth.household = found.household
+        auth.members = found.members
+        showAuth('members')
+      } catch (e) { showErr('codeError', e.message) }
+    }
+
+    function renderAuthMembers() {
+      $('#authMembers').querySelector('#authMemberList').innerHTML = auth.members.map((m) => `
+        <button onclick="pickMember('${m.id}')" class="tap-card flex items-center gap-3 w-full p-3 rounded-2xl bg-white border border-slate-200 text-left">
+          ${avatar(m, 46)}
+          <div>
+            <p class="font-extrabold text-slate-900">${esc(m.name)}</p>
+            <p class="text-xs text-slate-500">${m.role === 'admin' ? 'Administra el hogar' : 'Miembro de la familia'}</p>
+          </div>
+        </button>
+      `).join('') || '<p class="text-center text-slate-400">No hay perfiles todavía.</p>'
+    }
+
+    function pickMember(id) { auth.selected = auth.members.find((m) => m.id === id); auth.pin = ''; showAuth('pin') }
+
+    function renderAuthPin() {
+      const m = auth.selected
+      $('#authPinHead').innerHTML = `<div class="flex flex-col items-center gap-2">${avatar(m, 64)}<p class="font-extrabold text-slate-900 text-lg">${esc(m.name)}</p></div>`
+      $('#pinInput').value = ''
+      $('#pinPad').innerHTML = [['1','2','3'],['4','5','6'],['7','8','9'],['⌫','0','→']].map((row) =>
+        row.map((k) => `<button onclick="pinKey('${k}')" class="tap-card h-14 rounded-xl bg-slate-100 text-slate-800 text-lg font-extrabold ${k === '→' ? 'bg-slate-900 text-white' : ''}">${k}</button>`).join('')
+      ).join('')
+    }
+
+    function pinKey(k) {
+      if (k === '⌫') { auth.pin = auth.pin.slice(0, -1) }
+      else if (k === '→') { submitPin() }
+      else if (auth.pin.length < 6) { auth.pin += k }
+      $('#pinInput').value = '•'.repeat(auth.pin.length)
+      if (auth.pin.length >= 4) submitPin()
+    }
+
+    async function submitPin() {
+      if (!auth.selected || auth.pin.length < 4) return
+      try {
+        const result = await api('/auth/login', { method: 'POST', body: { code: auth.household.code, memberId: auth.selected.id, pin: auth.pin } })
+        localStorage.setItem('notehome.code', result.household.code)
+        await enterApp(result.token)
+      } catch (e) {
+        showErr('pinError', e.message)
+        auth.pin = ''
+        $('#pinInput').value = ''
+      }
+    }
+
+    function showCreateHousehold() { showAuth('create') }
+
+    async function submitCreateHousehold() {
+      const householdName = $('#createHouseName').value.trim()
+      const name = $('#createName').value.trim()
+      const pin = $('#createPin').value.trim()
+      if (!householdName) return showErr('createError', 'Ponle nombre al hogar.')
+      if (!name) return showErr('createError', 'Escribe tu nombre.')
+      if (!/^\d{4,6}$/.test(pin)) return showErr('createError', 'El PIN debe tener 4–6 dígitos.')
+      try {
+        const result = await api('/setup', { method: 'POST', body: { householdName, name, pin, color: MEMBER_COLORS[0] } })
+        localStorage.setItem('notehome.code', result.code)
+        await enterApp(result.token)
+      } catch (e) { showErr('createError', e.message) }
+    }
+
+    function showErr(id, msg) { const el = document.getElementById(id); el.textContent = msg; el.classList.remove('hidden') }
+
+    async function enterApp(token) {
+      TOKEN = token
+      localStorage.setItem(TOKEN_KEY, token)
+      $('#authOverlay').classList.add('hidden')
+      $('#app').classList.remove('hidden')
+      await loadData()
+      maybeShowTutorial()
+    }
+
+    function doLogoutLocal() {
+      TOKEN = null
+      localStorage.removeItem(TOKEN_KEY)
+      DATA = null
+      showAuth('code')
+    }
+
+    // =========================================================
+    // 4. DATOS Y RENDER
+    // =========================================================
+    async function loadData() {
+      try {
+        DATA = await api('/bootstrap')
+        renderAll()
+      } catch (e) {
+        if (!TOKEN) return
+        toast(e.message, 'error')
+      }
+    }
+
+    function me() { return DATA.me }
+    function memberById(id) { return DATA.members.find((m) => m.id === id) }
+
+    function renderAll() {
+      renderHeader()
+      renderBadges()
+      renderView()
+    }
+
+    function renderHeader() {
+      $('#houseName').textContent = DATA.household.name
+      $('#profileBar').innerHTML = DATA.members.map((m) => {
+        const active = m.id === DATA.me.id
+        return `
+          <button onclick="${active ? 'openSettings()' : "switchProfile('" + m.id + "')"}"
+            class="flex items-center gap-2 px-3.5 py-2 rounded-2xl text-sm font-bold transition shrink-0 border-2 ${active ? 'bg-slate-900 text-white border-slate-900 shadow-sm' : 'bg-slate-100 text-slate-600 border-transparent'}">
+            ${avatar(m, 26)}
+            <span>${esc(m.name)}</span>
+            ${m.role === 'admin' ? '<span class="text-[10px] opacity-75">★</span>' : ''}
+          </button>
+        `
+      }).join('')
+    }
+
+    function switchProfile(id) {
+      // Cambiar de perfil requiere PIN: volvemos a la pantalla de acceso con ese perfil.
+      api('/auth/logout', { method: 'POST' }).catch(() => {})
+      TOKEN = null
+      localStorage.removeItem(TOKEN_KEY)
+      DATA = null
+      lookupAndPick(id)
+    }
+
+    async function lookupAndPick(id) {
+      const code = localStorage.getItem('notehome.code') || ''
+      if (code) {
+        try {
+          const found = await api('/households/lookup?code=' + code, {})
+          auth.household = found.household
+          auth.members = found.members
+          auth.selected = found.members.find((m) => m.id === id) || null
+          auth.pin = ''
+          showAuth(auth.selected ? 'pin' : 'members')
+          return
+        } catch { /* seguimos */ }
+      }
+      showAuth('code')
+    }
+
+    function renderBadges() {
+      const pendShop = DATA.shopping.filter((i) => i.status === 'pending')
+      $('#badge-compras').textContent = pendShop.length
+      $('#sub-compras').textContent = pendShop.length ? `${pendShop.length} por comprar` : 'Todo comprado'
+
+      const pendTasks = DATA.tasks.filter((t) => !t.isDone)
+      $('#badge-tareas').textContent = pendTasks.length
+      $('#sub-tareas').textContent = pendTasks.length ? `${pendTasks.length} pendientes` : 'Todo hecho'
+
+      const myPending = DATA.summary.expensesPending || 0
+      $('#badge-gastos').textContent = money0(myPending)
+      $('#sub-gastos').textContent = myPending > 0 ? `Tu pendiente: ${money(myPending)}` : 'Estás al día'
+
+      $('#badge-actividad').textContent = DATA.activity.length
+
+      ;['compras', 'tareas', 'gastos', 'actividad'].forEach((t) => {
+        const el = document.getElementById('card-' + t)
+        if (t === currentTab) el.classList.add('border-slate-900', 'shadow-md')
+        else el.classList.remove('border-slate-900', 'shadow-md')
+      })
+    }
+
+    function switchTab(tab) {
+      currentTab = tab
+      renderBadges()
+      renderView()
+      document.getElementById('viewContainer').scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+
+    function renderView() {
+      const c = $('#viewContainer')
+      if (currentTab === 'compras') c.innerHTML = renderShopping()
+      else if (currentTab === 'tareas') c.innerHTML = renderTasks()
+      else if (currentTab === 'gastos') c.innerHTML = renderExpenses()
+      else if (currentTab === 'actividad') c.innerHTML = renderActivity()
+    }
+
+    // =========================================================
+    // 5. VISTA COMPRAS
+    // =========================================================
+    function renderShopping() {
+      const items = DATA.shopping
+      const pending = items.filter((i) => i.status === 'pending')
+      const done = items.filter((i) => i.status === 'bought')
+      return `
+        <div class="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-3">
+          <div class="flex items-center justify-between">
+            <h2 class="font-extrabold text-slate-900 text-base">Lista de Compras</h2>
+            <span class="text-xs font-semibold text-slate-400">Toca para marcar</span>
+          </div>
+          <form onsubmit="quickAddShopping(event)" class="flex gap-2">
+            <input id="quickShopInput" type="text" placeholder="Añadir producto (ej. Huevos)..." class="flex-1 bg-slate-100 rounded-2xl px-3.5 py-2.5 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+            <button type="submit" class="px-4 py-2.5 rounded-2xl bg-emerald-600 text-white font-bold text-sm active:scale-95">Añadir</button>
+          </form>
+          <div class="space-y-2 pt-1">
+            ${pending.length === 0 ? '<p class="text-sm text-slate-400 text-center py-4">No falta nada por comprar 🎉</p>' : ''}
+            ${pending.map((i) => `
+              <div onclick="toggleShopping('${i.id}')" class="tap-card flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 border border-slate-200/70 cursor-pointer">
+                <div class="flex items-center gap-3">
+                  <div class="w-6 h-6 rounded-full border-2 border-emerald-500 flex items-center justify-center shrink-0"></div>
+                  <div>
+                    <p class="font-bold text-sm text-slate-900">${esc(i.name)}</p>
+                    <div class="flex items-center gap-2 mt-0.5">
+                      ${i.quantity ? `<span class="text-xs text-slate-500">${esc(i.quantity)}</span>` : ''}
+                      ${i.category !== 'otros' ? `<span class="text-xs text-slate-400">${esc(SHOP_LABEL[i.category] || i.category)}</span>` : ''}
+                      ${i.priority ? '<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-700">Urgente</span>' : ''}
+                    </div>
+                  </div>
+                </div>
+                <button onclick="event.stopPropagation(); removeShopping('${i.id}')" class="text-slate-300 hover:text-rose-500 px-2 text-lg">×</button>
+              </div>
+            `).join('')}
+          </div>
+          ${done.length > 0 ? `
+            <div class="pt-3 border-t border-slate-100 space-y-2">
+              <p class="text-xs font-bold uppercase tracking-wider text-slate-400">Comprado recientemente</p>
+              ${done.map((i) => `
+                <div onclick="undoShopping('${i.id}')" class="flex items-center justify-between p-3 rounded-2xl bg-emerald-50/50 border border-emerald-100 cursor-pointer">
+                  <div class="flex items-center gap-3">
+                    <div class="w-6 h-6 rounded-full bg-emerald-500 text-white flex items-center justify-center text-xs font-bold shrink-0">✓</div>
+                    <div>
+                      <p class="font-semibold text-sm text-slate-500 line-through">${esc(i.name)}</p>
+                      <p class="text-[11px] font-bold text-emerald-700">Comprado por ${esc(memberById(i.boughtBy)?.name || 'alguien')} · ${relTime(i.boughtAt)}</p>
+                    </div>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+        </div>
+      `
+    }
+
+    async function quickAddShopping(e) {
+      e.preventDefault()
+      const input = $('#quickShopInput')
+      const name = input.value.trim()
+      if (!name) return
+      try {
+        await api('/shopping', { method: 'POST', body: { name, category: 'otros' } })
+        input.value = ''
+        await loadData()
+        toast('Añadido a la compra.', 'ok')
+      } catch (err) { toast(err.message, 'error') }
+    }
+
+    async function toggleShopping(id) {
+      try { await api('/shopping/' + id + '/buy', { method: 'POST' }); await loadData() } catch (err) { toast(err.message, 'error') }
+    }
+    async function undoShopping(id) {
+      try { await api('/shopping/' + id + '/undo', { method: 'POST' }); await loadData() } catch (err) { toast(err.message, 'error') }
+    }
+    async function removeShopping(id) {
+      try { await api('/shopping/' + id, { method: 'DELETE' }); await loadData() } catch (err) { toast(err.message, 'error') }
+    }
+
+    // =========================================================
+    // 6. VISTA TAREAS
+    // =========================================================
+    function renderTasks() {
+      const tasks = DATA.tasks
+      const pending = tasks.filter((t) => !t.isDone)
+      const completed = tasks.filter((t) => t.isDone)
+      return `
+        <div class="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-3">
+          <div class="flex items-center justify-between">
+            <h2 class="font-extrabold text-slate-900 text-base">Tareas del Hogar</h2>
+            <button onclick="openCreateModal('task')" class="text-xs font-bold px-3 py-1.5 rounded-xl bg-blue-50 text-blue-700">+ Nueva tarea</button>
+          </div>
+          <div class="space-y-2.5">
+            ${pending.length === 0 ? '<p class="text-sm text-slate-400 text-center py-4">No hay tareas pendientes 👏</p>' : ''}
+            ${pending.map((t) => taskRow(t)).join('')}
+          </div>
+          ${completed.length > 0 ? `
+            <div class="pt-3 border-t border-slate-100 space-y-2">
+              <p class="text-xs font-bold uppercase tracking-wider text-slate-400">Realizadas</p>
+              ${completed.map((t) => taskRow(t)).join('')}
+            </div>
+          ` : ''}
+        </div>
+      `
+    }
+
+    function taskRow(t) {
+      const periodic = t.recurrence !== 'none'
+      const who = memberById(t.completedBy)
+      return `
+        <div onclick="${t.isDone ? "undoTask('" + t.id + "')" : "toggleTask('" + t.id + "')"}"
+          class="${t.isDone ? 'flex items-center justify-between p-3 rounded-2xl bg-blue-50/50 border border-blue-100' : 'tap-card flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 border border-slate-200/70 cursor-pointer'}">
+          <div class="flex items-center gap-3 ${t.isDone ? 'cursor-pointer flex-1' : ''}">
+            <div class="w-6 h-6 ${t.isDone ? 'rounded-lg bg-blue-600 text-white' : 'rounded-lg border-2 border-blue-500'} flex items-center justify-center text-xs font-bold shrink-0">${t.isDone ? '✓' : ''}</div>
+            <div>
+              <p class="${t.isDone ? 'font-semibold text-sm text-slate-600' : 'font-bold text-sm text-slate-900'} ${t.isDone && !periodic ? 'line-through' : ''}">${esc(t.title)}</p>
+              <div class="flex flex-wrap items-center gap-1.5 mt-1">
+                <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${periodic ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-200 text-slate-700'}">${periodic ? '🔄 ' + (REC_LABEL[t.recurrence] || t.recurrence) : '📌 Eventual'}</span>
+                <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-500">${esc(CAT_LABEL[t.category] || t.category)}</span>
+                ${t.visibility === 'selected' ? '<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">🔒 Privada</span>' : ''}
+                ${t.isDone && who ? `<span class="text-[11px] font-bold text-blue-700">${esc(who.name)} · ${relTime(t.completedAt)}</span>` : ''}
+              </div>
+            </div>
+          </div>
+          <button onclick="event.stopPropagation(); openEditTask('${t.id}')" class="text-slate-300 hover:text-slate-600 px-2 text-lg">✎</button>
+        </div>
+      `
+    }
+
+    async function toggleTask(id) {
+      try { await api('/tasks/' + id + '/complete', { method: 'POST' }); await loadData() } catch (err) { toast(err.message, 'error') }
+    }
+    async function undoTask(id) {
+      try { await api('/tasks/' + id + '/undo', { method: 'POST' }); await loadData() } catch (err) { toast(err.message, 'error') }
+    }
+
+    // =========================================================
+    // 7. VISTA GASTOS
+    // =========================================================
+    function euroFor(exp, split) { return exp.splitMode === 'percent' ? (exp.total * split.value) / 100 : split.value }
+
+    function renderExpenses() {
+      const list = DATA.expenses
+      return `
+        <div class="space-y-3">
+          <div class="flex items-center justify-between px-1">
+            <h2 class="font-extrabold text-slate-900 text-base">Facturas y Gastos Divididos</h2>
+            <button onclick="openExpenseModal()" class="text-xs font-bold px-3 py-1.5 rounded-xl bg-amber-500 text-white shadow-sm active:scale-95">+ Nuevo gasto</button>
+          </div>
+          ${list.length === 0 ? '<div class="bg-white rounded-3xl p-6 text-center text-sm text-slate-400">No hay gastos registrados</div>' : ''}
+          ${list.map((exp) => expenseCard(exp)).join('')}
+        </div>
+      `
+    }
+
+    function expenseCard(exp) {
+      const allPaid = exp.allPaid
+      return `
+        <div class="bg-white rounded-3xl p-4 shadow-sm border ${allPaid ? 'border-emerald-200' : 'border-slate-100'} space-y-3">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${exp.recurring ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-600'}">${exp.recurring ? '🔄 Recurrente' : '📌 Eventual'}</span>
+                <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">${exp.splitMode === 'percent' ? 'Por %' : 'Importe fijo'}</span>
+                ${exp.visibility === 'selected' ? '<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">🔒 Privado</span>' : ''}
+              </div>
+              <h3 class="font-extrabold text-slate-900 text-base mt-1">${esc(exp.title)}</h3>
+              ${exp.recurring && exp.cycleLabel ? `<p class="text-[11px] text-slate-400 font-medium">${esc(exp.cycleLabel)}</p>` : ''}
+            </div>
+            <div class="text-right shrink-0">
+              <p class="text-lg font-black text-slate-900">${money(exp.total)}</p>
+              <div class="flex items-center justify-end gap-1 mt-1">
+                <button onclick="openExpenseModal('${exp.id}')" class="text-xs font-bold px-2 py-1 rounded-lg bg-slate-100 text-slate-700 active:bg-slate-200">✎ Editar</button>
+                <button onclick="removeExpense('${exp.id}')" class="text-xs font-bold px-2 py-1 rounded-lg bg-rose-50 text-rose-600">✕</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="space-y-2 pt-1">
+            ${exp.splits.map((sp) => {
+              const m = memberById(sp.memberId)
+              const euros = euroFor(exp, sp)
+              const canPay = sp.memberId === DATA.me.id || DATA.me.role === 'admin'
+              return `
+                <div class="flex items-center justify-between p-2.5 rounded-2xl ${sp.paid ? 'bg-emerald-50/70 border border-emerald-100' : 'bg-slate-50 border border-slate-200/60'}">
+                  <div class="flex items-center gap-2.5">
+                    ${avatar(m, 32)}
+                    <div>
+                      <p class="text-sm font-bold text-slate-900">${esc(m ? m.name : '?')} ${sp.memberId === DATA.me.id ? '<span class="text-[10px] uppercase text-blue-600 font-extrabold">tú</span>' : ''} ${exp.splitMode === 'percent' ? `<span class="text-xs font-semibold text-slate-400">(${sp.value}%)</span>` : ''}</p>
+                      <p class="text-xs font-extrabold text-slate-700">${money(euros)}${sp.paid && sp.paidAt ? ` · ${relTime(sp.paidAt)}` : ''}</p>
+                    </div>
+                  </div>
+                  ${canPay ? `
+                    <button onclick="toggleExpensePaid('${exp.id}', '${sp.memberId}', ${!sp.paid})" class="px-3 py-1.5 rounded-xl text-xs font-extrabold transition active:scale-95 ${sp.paid ? 'bg-emerald-600 text-white' : 'bg-white border border-slate-300 text-slate-700'}">${sp.paid ? '✓ Pagado' : 'Marcar pagado'}</button>
+                  ` : `<span class="text-xs font-bold ${sp.paid ? 'text-emerald-600' : 'text-slate-400'}">${sp.paid ? '✓ Pagado' : 'Pendiente'}</span>`}
+                </div>
+              `
+            }).join('')}
+          </div>
+
+          ${exp.recurring ? `
+            <div class="pt-2 border-t border-slate-100 flex items-center justify-between">
+              <span class="text-[11px] text-slate-400 font-medium">¿Llegó el recibo del nuevo periodo?</span>
+              <button onclick="renewExpenseCycle('${exp.id}')" class="text-xs font-bold px-3 py-1.5 rounded-xl bg-amber-50 text-amber-800 border border-amber-200 active:scale-95">↻ Nuevo ciclo / mes</button>
+            </div>
+          ` : ''}
+        </div>
+      `
+    }
+
+    async function toggleExpensePaid(expId, memberId, paid) {
+      try { await api('/expenses/' + expId + '/paid', { method: 'POST', body: { memberId, paid } }); await loadData() } catch (err) { toast(err.message, 'error') }
+    }
+    async function renewExpenseCycle(expId) {
+      try { await api('/expenses/' + expId + '/cycle', { method: 'POST' }); await loadData(); toast('Nuevo ciclo iniciado.', 'ok') } catch (err) { toast(err.message, 'error') }
+    }
+    async function removeExpense(expId) {
+      if (!confirm('¿Eliminar este gasto?')) return
+      try { await api('/expenses/' + expId, { method: 'DELETE' }); await loadData() } catch (err) { toast(err.message, 'error') }
+    }
+
+    // =========================================================
+    // 8. VISTA ACTIVIDAD
+    // =========================================================
+    function renderActivity() {
+      const logs = DATA.activity
+      return `
+        <div class="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-3">
+          <h2 class="font-extrabold text-slate-900 text-base">Historial de Actividad</h2>
+          ${logs.length === 0 ? '<p class="text-sm text-slate-400 text-center py-6">Aún no hay movimientos registrados.</p>' : ''}
+          <div class="space-y-2.5">
+            ${logs.map((log) => `
+              <div class="flex items-start gap-3 p-3 rounded-2xl bg-slate-50 border border-slate-100">
+                ${avatar({ name: log.memberName, color: log.memberColor }, 32)}
+                <div class="flex-1">
+                  <p class="text-sm text-slate-800"><span class="font-extrabold">${esc(log.memberName)}</span> ${esc(log.title)}</p>
+                  <div class="flex items-center gap-2 mt-1"><span class="text-[11px] font-semibold text-slate-400">${relTime(log.createdAt)}</span>${log.detail ? `<span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-200 text-slate-600">${esc(log.detail)}</span>` : ''}</div>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `
+    }
+
+    // =========================================================
+    // 9. MODALES DE CREACIÓN / EDICIÓN
+    // =========================================================
+    let draft = null
+
+    function openModal(title) { $('#modalTitle').textContent = title; $('#modalOverlay').classList.remove('hidden'); $('#modalOverlay').classList.add('flex') }
+    function closeModal() { $('#modalOverlay').classList.add('hidden'); $('#modalOverlay').classList.remove('flex'); draft = null }
+
+    function openCreateModal(forcedType) {
+      const type = forcedType || (currentTab === 'gastos' ? 'expense' : currentTab === 'tareas' ? 'task' : 'shopping')
+      if (type === 'expense') return openExpenseModal()
+      if (type === 'task') return openTaskModal()
+      openShoppingModal()
+    }
+
+    // ---- Compra ----
+    function openShoppingModal() {
+      draft = { name: '', quantity: '', category: 'otros', note: '', priority: false }
+      $('#modalBody').innerHTML = `
+        <div class="space-y-3">
+          <label class="block text-xs font-bold text-slate-600">Producto
+            <input id="shopName" type="text" placeholder="Ej. Aceite de oliva" class="mt-1 w-full bg-slate-100 rounded-2xl px-3.5 py-3 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-slate-900" />
+          </label>
+          <div class="grid grid-cols-2 gap-2.5">
+            <label class="block text-xs font-bold text-slate-600">Cantidad (opcional)
+              <input id="shopQty" type="text" placeholder="Ej. 2 botellas" class="mt-1 w-full bg-slate-100 rounded-2xl px-3.5 py-3 text-sm font-medium" />
+            </label>
+            <label class="block text-xs font-bold text-slate-600">Categoría
+              <select id="shopCat" class="mt-1 w-full bg-slate-100 rounded-2xl px-3 py-3 text-sm font-semibold">${Object.entries(SHOP_LABEL).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
+            </label>
+          </div>
+          <label class="flex items-center gap-2 text-sm font-semibold text-slate-700"><input id="shopPriority" type="checkbox" class="w-4 h-4 accent-slate-900" /> Marcar como urgente</label>
+          <button onclick="submitShopping()" class="w-full py-3.5 rounded-2xl bg-slate-900 text-white font-extrabold text-sm active:scale-[0.98]">Guardar</button>
+        </div>
+      `
+      openModal('Añadir a Compras')
+    }
+
+    async function submitShopping() {
+      const name = $('#shopName').value.trim()
+      if (!name) return toast('Escribe el producto.', 'error')
+      try {
+        await api('/shopping', { method: 'POST', body: { name, quantity: $('#shopQty').value.trim(), category: $('#shopCat').value, priority: $('#shopPriority').checked } })
+        closeModal(); await loadData(); toast('Añadido a la compra.', 'ok')
+      } catch (e) { toast(e.message, 'error') }
+    }
+
+    // ---- Tarea ----
+    function openTaskModal(taskId) {
+      const t = taskId ? DATA.tasks.find((x) => x.id === taskId) : null
+      draft = t ? { id: t.id, title: t.title, notes: t.notes || '', category: t.category, visibility: t.visibility, recurrence: t.recurrence, memberIds: t.allowedMemberIds || [] } : { title: '', notes: '', category: 'casa', visibility: 'all', recurrence: 'none', memberIds: [] }
+      const isAdmin = DATA.me.role === 'admin'
+      $('#modalBody').innerHTML = `
+        <div class="space-y-3">
+          <label class="block text-xs font-bold text-slate-600">Descripción
+            <input id="taskTitle" type="text" value="${esc(draft.title)}" placeholder="Ej. Limpiar cocina / Bañar al bebé" class="mt-1 w-full bg-slate-100 rounded-2xl px-3.5 py-3 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-slate-900" />
+          </label>
+          <div class="grid grid-cols-2 gap-2.5">
+            <label class="block text-xs font-bold text-slate-600">Categoría
+              <select id="taskCat" class="mt-1 w-full bg-slate-100 rounded-2xl px-3 py-3 text-sm font-semibold">${Object.entries(CAT_LABEL).map(([k, v]) => `<option value="${k}" ${draft.category === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+            </label>
+            <label class="block text-xs font-bold text-slate-600">Frecuencia
+              <select id="taskRec" class="mt-1 w-full bg-slate-100 rounded-2xl px-3 py-3 text-sm font-semibold">${Object.entries(REC_LABEL).map(([k, v]) => `<option value="${k}" ${draft.recurrence === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+            </label>
+          </div>
+          <label class="block text-xs font-bold text-slate-600">Notas (opcional)
+            <textarea id="taskNotes" rows="2" placeholder="Detalles útiles…" class="mt-1 w-full bg-slate-100 rounded-2xl px-3.5 py-2.5 text-sm font-medium">${esc(draft.notes)}</textarea>
+          </label>
+          <div class="flex gap-2 bg-slate-100 p-1 rounded-2xl">
+            <button type="button" onclick="setTaskVisibility('all')" class="flex-1 py-2 rounded-xl text-xs font-extrabold ${draft.visibility === 'all' ? 'bg-white shadow-sm text-slate-900' : 'text-slate-500'}">👨‍👩‍👦 Toda la familia</button>
+            <button type="button" onclick="setTaskVisibility('selected')" class="flex-1 py-2 rounded-xl text-xs font-extrabold ${draft.visibility === 'selected' ? 'bg-white shadow-sm text-slate-900' : 'text-slate-500'}" ${!isAdmin ? 'disabled style="opacity:.4"' : ''}>🔒 Solo algunos</button>
+          </div>
+          <div id="taskMembersBox" class="${draft.visibility === 'selected' ? '' : 'hidden'} space-y-2">
+            <p class="text-xs font-bold text-slate-600">¿Quiénes la ven?</p>
+            <div class="flex flex-wrap gap-2">
+              ${DATA.members.map((m) => {
+                const on = draft.memberIds.includes(m.id)
+                return `<button type="button" onclick="toggleTaskMember('${m.id}')" class="flex items-center gap-2 px-3 py-2 rounded-2xl text-sm font-bold border-2 ${on ? 'bg-slate-900 text-white border-slate-900' : 'bg-slate-100 text-slate-600 border-transparent'}">${avatar(m, 24)}<span>${esc(m.name)}</span></button>`
+              }).join('')}
+            </div>
+          </div>
+          <button onclick="submitTask()" class="w-full py-3.5 rounded-2xl bg-slate-900 text-white font-extrabold text-sm active:scale-[0.98]">Guardar</button>
+        </div>
+      `
+      openModal(t ? 'Editar Tarea' : 'Nueva Tarea')
+    }
+    function setTaskVisibility(v) { draft.visibility = v; if (v === 'selected' && !draft.memberIds.length) draft.memberIds = [DATA.me.id]; openTaskModal(draft.id) }
+    function toggleTaskMember(id) { draft.memberIds = draft.memberIds.includes(id) ? draft.memberIds.filter((x) => x !== id) : [...draft.memberIds, id]; openTaskModal(draft.id) }
+
+    async function submitTask() {
+      const title = $('#taskTitle').value.trim()
+      if (!title) return toast('Escribe la tarea.', 'error')
+      const visibility = draft.visibility
+      const memberIds = visibility === 'selected' ? draft.memberIds : []
+      if (visibility === 'selected' && !memberIds.length) return toast('Elige al menos una persona.', 'error')
+      const body = { title, notes: $('#taskNotes').value.trim(), category: $('#taskCat').value, visibility, recurrence: $('#taskRec').value, memberIds }
+      try {
+        if (draft.id) await api('/tasks/' + draft.id, { method: 'PATCH', body })
+        else await api('/tasks', { method: 'POST', body })
+        closeModal(); await loadData(); toast(draft.id ? 'Tarea actualizada.' : 'Tarea creada.', 'ok')
+      } catch (e) { toast(e.message, 'error') }
+    }
+    function openEditTask(id) { openTaskModal(id) }
+
+    // ---- Gasto ----
+    function openExpenseModal(expId) {
+      const exp = expId ? DATA.expenses.find((x) => x.id === expId) : null
+      if (exp) {
+        draft = { id: exp.id, title: exp.title, total: exp.total, recurring: exp.recurring, cycleLabel: exp.cycleLabel || '', splitMode: exp.splitMode, visibility: exp.visibility, splits: exp.splits.map((s) => ({ memberId: s.memberId, value: s.value })) }
+      } else {
+        const ids = DATA.members.map((m) => m.id)
+        draft = { title: '', total: 100, recurring: true, cycleLabel: '', splitMode: 'percent', visibility: 'all', splits: makeEqualSplits(ids, 'percent', 100) }
+      }
+      renderExpenseModal()
+      openModal(exp ? 'Editar Gasto' : 'Nuevo Gasto Compartido')
+    }
+
+    function makeEqualSplits(ids, mode, total) {
+      const n = ids.length
+      if (!n) return []
+      const target = mode === 'percent' ? 100 : total
+      const base = Math.floor((target / n) * 100) / 100
+      const rem = Math.round((target - base * n) * 100) / 100
+      return ids.map((id, i) => ({ memberId: id, value: Number((base + (i === 0 ? rem : 0)).toFixed(2)) }))
+    }
+
+    function renderExpenseModal() {
+      const d = draft
+      const sum = d.splits.reduce((a, s) => a + (Number(s.value) || 0), 0)
+      const valid = d.splitMode === 'percent' ? Math.abs(sum - 100) < 0.02 : Math.abs(sum - d.total) < 0.02
+      const isAdmin = DATA.me.role === 'admin'
+      $('#modalBody').innerHTML = `
+        <div class="space-y-3.5">
+          <label class="block text-xs font-bold text-slate-600">Concepto
+            <input id="expTitle" type="text" value="${esc(d.title)}" placeholder="Ej. Alquiler, Luz, Agua…" class="mt-1 w-full bg-slate-100 rounded-2xl px-3.5 py-2.5 text-sm font-bold" />
+          </label>
+          <div class="grid grid-cols-2 gap-2.5">
+            <label class="block text-xs font-bold text-slate-600">Importe Total (€)
+              <input id="expTotal" type="number" step="0.01" min="0" value="${d.total}" class="mt-1 w-full bg-slate-100 rounded-2xl px-3.5 py-2.5 text-sm font-extrabold" />
+            </label>
+            <label class="block text-xs font-bold text-slate-600">Frecuencia
+              <select id="expRec" class="mt-1 w-full bg-slate-100 rounded-2xl px-3 py-2.5 text-sm font-bold"><option value="true" ${d.recurring ? 'selected' : ''}>🔄 Recurrente</option><option value="false" ${!d.recurring ? 'selected' : ''}>📌 Eventual</option></select>
+            </label>
+          </div>
+          <div>
+            <div class="flex items-center justify-between mb-1.5">
+              <label class="text-xs font-bold text-slate-600">Dividir por:</label>
+              <button type="button" onclick="expenseEqual()" class="text-[11px] font-extrabold text-indigo-600 bg-indigo-50 px-2.5 py-1 rounded-lg">⚖️ Repartir equitativo</button>
+            </div>
+            <div class="grid grid-cols-2 gap-2 bg-slate-100 p-1 rounded-2xl">
+              <button type="button" onclick="expenseMode('percent')" class="py-2 rounded-xl text-xs font-extrabold ${d.splitMode === 'percent' ? 'bg-white shadow-sm text-slate-900' : 'text-slate-500'}">Porcentaje (%)</button>
+              <button type="button" onclick="expenseMode('amount')" class="py-2 rounded-xl text-xs font-extrabold ${d.splitMode === 'amount' ? 'bg-white shadow-sm text-slate-900' : 'text-slate-500'}">Cantidad fija (€)</button>
+            </div>
+          </div>
+          <div class="space-y-2">
+            <label class="block text-xs font-bold text-slate-600">¿Quiénes participan?</label>
+            ${DATA.members.map((m) => {
+              const sp = d.splits.find((s) => s.memberId === m.id)
+              const on = !!sp
+              const euros = on ? (d.splitMode === 'percent' ? (d.total * sp.value) / 100 : sp.value) : 0
+              return `
+                <div class="flex items-center justify-between p-2.5 rounded-2xl border ${on ? 'bg-amber-50/40 border-amber-200' : 'bg-slate-50 border-slate-200 opacity-60'}">
+                  <label class="flex items-center gap-2.5 cursor-pointer">
+                    <input type="checkbox" ${on ? 'checked' : ''} onchange="expenseToggleMember('${m.id}')" class="w-4 h-4 accent-slate-900 rounded" />
+                    ${avatar(m, 30)}
+                    <div><p class="text-sm font-bold text-slate-900">${esc(m.name)}</p>${on ? `<p class="text-[11px] font-semibold text-slate-500">Toca: ${money(euros)}</p>` : ''}</div>
+                  </label>
+                  ${on ? `<div class="flex items-center gap-1"><input type="number" step="0.01" min="0" value="${sp.value}" onchange="expenseSetValue('${m.id}', this.value)" class="w-20 text-right bg-white border border-slate-300 rounded-xl px-2.5 py-1.5 text-sm font-extrabold" /><span class="text-xs font-extrabold text-slate-500 w-4">${d.splitMode === 'percent' ? '%' : '€'}</span></div>` : '<span class="text-xs text-slate-400">No participa</span>'}
+                </div>
+              `
+            }).join('')}
+          </div>
+          <div class="p-2.5 rounded-2xl text-xs font-bold flex items-center justify-between ${valid ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}">
+            <span>Total asignado:</span>
+            <span>${d.splitMode === 'percent' ? `${sum.toFixed(1)}% de 100%` : `${money(sum)} de ${money(d.total)}`}</span>
+          </div>
+          ${isAdmin ? `
+            <label class="block text-xs font-bold text-slate-600">Visibilidad
+              <select id="expVis" class="mt-1 w-full bg-slate-100 rounded-2xl px-3 py-2.5 text-sm font-semibold"><option value="all" ${d.visibility === 'all' ? 'selected' : ''}>👨‍👩‍👦 Visible para todos</option><option value="selected" ${d.visibility === 'selected' ? 'selected' : ''}>🔒 Solo quienes participan</option></select>
+            </label>
+          ` : ''}
+          <button onclick="submitExpense()" class="w-full py-3.5 rounded-2xl bg-slate-900 text-white font-extrabold text-sm active:scale-[0.98]">${d.id ? 'Guardar cambios' : 'Crear gasto dividido'}</button>
+        </div>
+      `
+    }
+    function expenseToggleMember(id) {
+      const idx = draft.splits.findIndex((s) => s.memberId === id)
+      if (idx >= 0) { if (draft.splits.length > 1) draft.splits.splice(idx, 1) }
+      else draft.splits.push({ memberId: id, value: 0 })
+      renderExpenseModal()
+    }
+    function expenseSetValue(id, val) { const sp = draft.splits.find((s) => s.memberId === id); if (sp) sp.value = Number(val) || 0; renderExpenseModal() }
+    function expenseMode(mode) { draft.splitMode = mode; draft.splits = makeEqualSplits(draft.splits.map((s) => s.memberId), mode, Number($('#expTotal')?.value) || draft.total); renderExpenseModal() }
+    function expenseEqual() { draft.splits = makeEqualSplits(draft.splits.map((s) => s.memberId), draft.splitMode, Number($('#expTotal')?.value) || draft.total); renderExpenseModal() }
+
+    async function submitExpense() {
+      const title = $('#expTitle').value.trim()
+      const total = Number($('#expTotal').value) || 0
+      if (!title) return toast('Ponle un concepto.', 'error')
+      if (total <= 0) return toast('El importe debe ser mayor que cero.', 'error')
+      if (!draft.splits.length) return toast('Elige al menos una persona.', 'error')
+      const sum = draft.splits.reduce((a, s) => a + (Number(s.value) || 0), 0)
+      const valid = draft.splitMode === 'percent' ? Math.abs(sum - 100) < 0.02 : Math.abs(sum - total) < 0.02
+      if (!valid) return toast(draft.splitMode === 'percent' ? 'El reparto debe sumar 100%.' : 'La suma debe igualar el importe.', 'error')
+      const body = { title, total, recurring: $('#expRec').value === 'true', cycleLabel: $('#expRec').value === 'true' ? 'Mes actual' : 'Eventual', splitMode: draft.splitMode, visibility: $('#expVis') ? $('#expVis').value : draft.visibility, splits: draft.splits.map((s) => ({ memberId: s.memberId, value: Number(s.value) || 0 })) }
+      try {
+        if (draft.id) await api('/expenses/' + draft.id, { method: 'PATCH', body })
+        else await api('/expenses', { method: 'POST', body })
+        closeModal(); await loadData(); toast(draft.id ? 'Gasto actualizado.' : 'Gasto creado.', 'ok')
+      } catch (e) { toast(e.message, 'error') }
+    }
+
+    // =========================================================
+    // 10. FAMILIA Y AJUSTES
+    // =========================================================
+    function openSettings() { renderSettings(); $('#settingsOverlay').classList.remove('hidden'); $('#settingsOverlay').classList.add('flex') }
+    function closeSettings() { $('#settingsOverlay').classList.add('hidden'); $('#settingsOverlay').classList.remove('flex') }
+
+    function renderSettings() {
+      const meData = DATA.me
+      $('#settingsBody').innerHTML = `
+        <div class="bg-slate-100 rounded-2xl p-3 flex items-center gap-3">
+          ${avatar(meData, 46)}
+          <div class="flex-1">
+            <p class="font-extrabold text-slate-900">${esc(meData.name)}</p>
+            <p class="text-xs text-slate-500">${meData.role === 'admin' ? 'Administrador' : 'Miembro'} · Código ${esc(DATA.household.code)}</p>
+          </div>
+          <button onclick="changeMyPin()" class="text-xs font-bold px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700">Cambiar PIN</button>
+        </div>
+
+        <div>
+          <div class="flex items-center justify-between mb-2">
+            <p class="text-sm font-extrabold text-slate-900">Personas en casa</p>
+            <button onclick="openAddMember()" class="text-xs font-bold px-3 py-1.5 rounded-xl bg-slate-900 text-white">+ Añadir</button>
+          </div>
+          <div class="space-y-2">
+            ${DATA.members.map((m) => `
+              <div class="flex items-center gap-3 p-2.5 rounded-2xl bg-white border border-slate-100">
+                ${avatar(m, 40)}
+                <div class="flex-1"><p class="text-sm font-bold text-slate-900">${esc(m.name)}${m.role === 'admin' ? ' ★' : ''}</p><p class="text-[11px] text-slate-400">${m.role === 'admin' ? 'Administrador' : 'Miembro'}</p></div>
+                ${m.id !== DATA.me.id && DATA.me.role === 'admin' ? `<button onclick="removeMember('${m.id}')" class="text-xs font-bold px-2 py-1 rounded-lg bg-rose-50 text-rose-600">Quitar</button>` : ''}
+                ${DATA.me.role === 'admin' ? `<button onclick="toggleMemberRole('${m.id}', '${m.role}')" class="text-xs font-bold px-2 py-1 rounded-lg bg-slate-100 text-slate-600">${m.role === 'admin' ? 'Quitar admin' : 'Hacer admin'}</button>` : ''}
+              </div>
+            `).join('')}
+          </div>
+        </div>
+
+        <div class="bg-white border border-slate-100 rounded-2xl p-3 space-y-2">
+          <p class="text-sm font-extrabold text-slate-900">Avisos y app</p>
+          <button onclick="togglePush()" class="w-full flex items-center justify-between px-3 py-2.5 rounded-xl bg-slate-100 text-slate-700 font-bold text-sm"><span>🔔 Notificaciones push</span><span id="pushState" class="text-xs">${DATA.me.hasPush ? 'Activadas' : 'Desactivadas'}</span></button>
+          <button onclick="installApp()" id="installBtn" class="w-full flex items-center justify-between px-3 py-2.5 rounded-xl bg-slate-100 text-slate-700 font-bold text-sm ${deferredInstallPrompt ? '' : 'hidden'}"><span>📲 Instalar en el móvil</span><span class="text-xs">Añadir a pantalla de inicio</span></button>
+          <button onclick="logout()" class="w-full flex items-center justify-between px-3 py-2.5 rounded-xl bg-rose-50 text-rose-600 font-bold text-sm"><span>Salir</span><span class="text-xs">Cerrar mi sesión</span></button>
+        </div>
+      `
+    }
+
+    function changeMyPin() {
+      const current = prompt('PIN actual:')
+      if (!current) return
+      const next = prompt('PIN nuevo (4–6 dígitos):')
+      if (!next || !/^\d{4,6}$/.test(next)) return toast('PIN inválido.', 'error')
+      api('/me', { method: 'PATCH', body: { pin: next, currentPin: current } }).then(() => { toast('PIN cambiado.', 'ok'); loadData() }).catch((e) => toast(e.message, 'error'))
+    }
+
+    function openAddMember() {
+      const name = prompt('Nombre de la persona:')
+      if (!name) return
+      const pin = prompt('PIN (4–6 dígitos):')
+      if (!pin || !/^\d{4,6}$/.test(pin)) return toast('PIN inválido.', 'error')
+      const color = MEMBER_COLORS[DATA.members.length % MEMBER_COLORS.length]
+      api('/members', { method: 'POST', body: { name, pin, role: 'member', color } }).then(() => { toast(name + ' añadido a la familia.', 'ok'); loadData(); openSettings() }).catch((e) => toast(e.message, 'error'))
+    }
+
+    function removeMember(id) {
+      if (!confirm('¿Quitar a esta persona de la casa?')) return
+      api('/members/' + id, { method: 'DELETE' }).then(() => { toast('Persona quitada.', 'ok'); loadData(); openSettings() }).catch((e) => toast(e.message, 'error'))
+    }
+
+    function toggleMemberRole(id, currentRole) {
+      api('/members/' + id, { method: 'PATCH', body: { role: currentRole === 'admin' ? 'member' : 'admin' } }).then(() => { loadData(); openSettings() }).catch((e) => toast(e.message, 'error'))
+    }
+
+    async function logout() {
+      try { await api('/auth/logout', { method: 'POST' }) } catch { /* ignorar */ }
+      doLogoutLocal()
+    }
+
+    // =========================================================
+    // 11. PWA Y PUSH
+    // =========================================================
+    function urlBase64ToUint8Array(base64String) {
+      const padding = '='.repeat((4 - (base64String.length % 4)) % 4)
+      const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/')
+      const raw = atob(base64)
+      return Uint8Array.from([...raw].map((c) => c.charCodeAt(0)))
+    }
+
+    async function subscribePush() {
+      if (!('serviceWorker' in navigator) || !('PushManager' in window)) { toast('Este navegador no admite notificaciones.', 'error'); return false }
+      if (Notification.permission === 'denied') { toast('Los avisos están bloqueados por el navegador.', 'error'); return false }
+      try {
+        const reg = await navigator.serviceWorker.ready
+        const granted = Notification.permission === 'granted' || (await Notification.requestPermission()) === 'granted'
+        if (!granted) { toast('Permiso denegado.', 'error'); return false }
+        const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(DATA.vapidPublicKey) })
+        await api('/push/subscribe', { method: 'POST', body: { subscription: sub.toJSON() } })
+        await loadData()
+        toast('Avisos activados.', 'ok')
+        return true
+      } catch (e) { toast(e.message || 'No pudimos activar los avisos.', 'error'); return false }
+    }
+
+    async function togglePush() {
+      if (!('serviceWorker' in navigator) || !('PushManager' in window)) return toast('Este navegador no admite notificaciones.', 'error')
+      if (Notification.permission === 'denied') return toast('Los avisos están bloqueados por el navegador.', 'error')
+      try {
+        if (DATA.me.hasPush) {
+          const reg = await navigator.serviceWorker.ready
+          const sub = await reg.pushManager.getSubscription()
+          if (sub) { await api('/push/unsubscribe', { method: 'POST', body: { endpoint: sub.endpoint } }); await sub.unsubscribe() }
+          toast('Avisos desactivados.', 'ok'); await loadData(); openSettings()
+        } else {
+          await subscribePush()
+          openSettings()
+        }
+      } catch (e) { toast(e.message || 'No pudimos configurar los avisos.', 'error') }
+    }
+
+    async function installApp() {
+      if (deferredInstallPrompt) {
+        deferredInstallPrompt.prompt()
+        await deferredInstallPrompt.userChoice
+        deferredInstallPrompt = null
+      } else {
+        toast('Usa el menú del navegador: «Añadir a pantalla de inicio».', 'error')
+      }
+    }
+
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault()
+      deferredInstallPrompt = e
+      const btn = $('#installBtn')
+      if (btn) btn.classList.remove('hidden')
+    })
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {})
+    }
+
+    // tiempo real (SSE)
+    function connectSSE() {
+      if (!TOKEN) return
+      const es = new EventSource('/api/events?token=' + encodeURIComponent(TOKEN))
+      es.addEventListener('change', () => { if (TOKEN) loadData() })
+    }
+
+    // =========================================================
+    // TUTORIAL / ONBOARDING
+    // =========================================================
+    const TUTORIAL = [
+      { icon: '🏠', title: 'Bienvenido a tu hogar', body: 'Todo en un solo panel: tareas, compras y gastos compartidos. Cada persona marca lo suyo.' },
+      { icon: '✅', title: 'Tareas y compras', body: 'Toca para marcar lo hecho o lo comprado. Queda registrado quién lo hizo.' },
+      { icon: '🧾', title: 'Gastos a medias', body: 'Reparte facturas por porcentaje o por cantidad fija y marca quién pagó su parte.' },
+      { icon: '📲', title: 'Instálala como app', body: 'Añade el panel a la pantalla de inicio para abrirlo sin pasar por el navegador.', action: 'install' },
+      { icon: '🔔', title: 'Activa los avisos', body: 'Recibe notificaciones al instante aunque no tengas la app abierta.', action: 'push' },
+    ]
+    let tutorialIndex = 0
+
+    function maybeShowTutorial() {
+      if (localStorage.getItem('notehome.onboarded') === '1') return
+      openTutorial()
+    }
+    function openTutorial() {
+      tutorialIndex = 0
+      $('#tutorialOverlay').classList.remove('hidden')
+      $('#tutorialOverlay').classList.add('flex')
+      renderTutorial()
+    }
+    function renderTutorial() {
+      const s = TUTORIAL[tutorialIndex]
+      $('#tutorialDots').innerHTML = TUTORIAL.map((_, i) => `<span class="w-2 h-2 rounded-full ${i === tutorialIndex ? 'bg-slate-900' : 'bg-slate-300'}"></span>`).join('')
+      const action = s.action === 'install'
+        ? '<button onclick="tutorialInstall()" class="w-full py-3.5 rounded-xl bg-slate-900 text-white font-extrabold mt-6">📲 Instalar ahora</button>'
+        : s.action === 'push'
+          ? '<button onclick="tutorialPush()" class="w-full py-3.5 rounded-xl bg-slate-900 text-white font-extrabold mt-6">🔔 Activar avisos</button>'
+          : ''
+      $('#tutorialSlide').innerHTML = `
+        <div class="w-20 h-20 mx-auto rounded-3xl bg-slate-100 flex items-center justify-center text-4xl">${s.icon}</div>
+        <h2 class="text-2xl font-extrabold mt-5">${s.title}</h2>
+        <p class="text-slate-500 mt-2 leading-relaxed">${s.body}</p>
+        ${action}
+      `
+      $('#tutorialPrev').classList.toggle('hidden', tutorialIndex === 0)
+      $('#tutorialNext').textContent = tutorialIndex === TUTORIAL.length - 1 ? 'Empezar' : 'Siguiente'
+    }
+    function tutorialNext() {
+      if (tutorialIndex >= TUTORIAL.length - 1) return finishTutorial()
+      tutorialIndex++
+      renderTutorial()
+    }
+    function tutorialPrev() { if (tutorialIndex > 0) { tutorialIndex--; renderTutorial() } }
+    function finishTutorial() {
+      localStorage.setItem('notehome.onboarded', '1')
+      $('#tutorialOverlay').classList.add('hidden')
+      $('#tutorialOverlay').classList.remove('flex')
+    }
+    function skipTutorial() { finishTutorial() }
+    function tutorialInstall() { installApp() }
+    async function tutorialPush() { await subscribePush() }
+
+    // =========================================================
+    // 12. INICIO
+    // =========================================================
+    ;(async function init() {
+      if (TOKEN) {
+        try {
+          DATA = await api('/bootstrap')
+          renderAll()
+          connectSSE()
+          maybeShowTutorial()
+          return
+        } catch { doLogoutLocal() }
+      }
+      showAuth('welcome')
+    })()
+  </script>
+</body>
+</html>

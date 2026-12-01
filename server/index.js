@@ -1,0 +1,1374 @@
+import express from 'express'
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import {
+  db,
+  uid,
+  nowIso,
+  dateKey,
+  addDays,
+  nextDue,
+  parseLocalDate,
+  hashPin,
+  verifyPin,
+  generateHouseholdCode,
+  logActivity,
+  addMemberRow,
+  addStarterContent,
+} from './db.js'
+import { vapidPublicKey, notifyHouseholdMembers } from './push.js'
+import { registerAdminRoutes, superAdminCredentials } from './admin.js'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const app = express()
+const PORT = Number(process.env.PORT || 3001)
+const HOST = process.env.HOST || '0.0.0.0'
+
+app.disable('x-powered-by')
+app.set('trust proxy', 1)
+app.use(express.json({ limit: '256kb' }))
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.setHeader('Referrer-Policy', 'same-origin')
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
+  next()
+})
+
+/* ---------------- utilidades ---------------- */
+
+const CATEGORIES = new Set(['casa', 'cocina', 'bebe', 'escuela', 'salud', 'mascotas', 'compras', 'otros'])
+const RECURRENCES = new Set(['none', 'daily', 'weekdays', 'weekly', 'monthly', 'custom'])
+const SHOP_CATEGORIES = new Set([
+  'frutas',
+  'verduras',
+  'lacteos',
+  'panaderia',
+  'carnes',
+  'bebe',
+  'limpieza',
+  'despensa',
+  'otros',
+])
+const COLOR_RE = /^#[0-9a-fA-F]{6}$/
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+
+const clean = (value, max = 200) =>
+  typeof value === 'string' ? value.trim().replace(/\s+/g, ' ').slice(0, max) : ''
+const cleanMultiline = (value, max = 800) =>
+  typeof value === 'string' ? value.trim().slice(0, max) : ''
+const validPin = (pin) => typeof pin === 'string' && /^\d{4,6}$/.test(pin)
+const validDate = (value) => typeof value === 'string' && DATE_RE.test(value)
+
+function publicMember(row) {
+  return {
+    id: row.id,
+    householdId: row.household_id,
+    name: row.name,
+    role: row.role,
+    color: row.color,
+    pushEnabled: Boolean(row.push_enabled),
+    active: Boolean(row.active),
+    lastSeenAt: row.last_seen_at,
+    hasPush: Boolean(row.has_push),
+  }
+}
+
+function getSession(token) {
+  if (!token || typeof token !== 'string') return null
+  const row = db
+    .prepare(
+      `SELECT s.token, m.*, h.name AS household_name, h.code AS household_code,
+              (SELECT COUNT(*) FROM push_subscriptions ps WHERE ps.member_id = m.id) AS has_push
+       FROM sessions s
+       JOIN members m ON m.id = s.member_id
+       JOIN households h ON h.id = m.household_id
+       WHERE s.token = ? AND m.active = 1`,
+    )
+    .get(token)
+  return row || null
+}
+
+function auth(req, res, next) {
+  const header = req.headers.authorization || ''
+  const token = header.startsWith('Bearer ') ? header.slice(7) : String(req.query.token || '')
+  const session = getSession(token)
+  if (!session) return res.status(401).json({ error: 'Sesión no válida. Vuelve a entrar.' })
+  req.session = session
+  req.me = publicMember(session)
+  req.household = {
+    id: session.household_id,
+    name: session.household_name,
+    code: session.household_code,
+  }
+  req.token = token
+  next()
+}
+
+function adminOnly(req, res, next) {
+  if (req.session.role !== 'admin') {
+    return res.status(403).json({ error: 'Solo los administradores pueden hacer esto.' })
+  }
+  next()
+}
+
+function householdMembers(householdId, { activeOnly = true } = {}) {
+  const rows = db
+    .prepare(
+      `SELECT m.*, (SELECT COUNT(*) FROM push_subscriptions ps WHERE ps.member_id = m.id) AS has_push
+       FROM members m WHERE m.household_id = ? ${activeOnly ? 'AND m.active = 1' : ''}
+       ORDER BY m.created_at ASC`,
+    )
+    .all(householdId)
+  return rows.map(publicMember)
+}
+
+function taskAllowedMembers(taskId) {
+  return db.prepare('SELECT member_id FROM task_members WHERE task_id = ?').all(taskId).map((r) => r.member_id)
+}
+
+function canSeeTask(session, task) {
+  if (session.role === 'admin') return true
+  if (task.visibility === 'all') return true
+  return taskAllowedMembers(task.id).includes(session.id)
+}
+
+function taskRecipients(task, session, { excludeSelf = true } = {}) {
+  const active = householdMembers(session.household_id).map((m) => m.id)
+  let ids
+  if (task.visibility === 'all') ids = active
+  else {
+    const allowed = new Set(taskAllowedMembers(task.id))
+    ids = active.filter((id) => allowed.has(id) || db.prepare('SELECT role FROM members WHERE id = ?').get(id)?.role === 'admin')
+  }
+  return excludeSelf ? ids.filter((id) => id !== session.id) : ids
+}
+
+function serializeTask(task, session) {
+  const allowed = task.visibility === 'all' ? [] : taskAllowedMembers(task.id)
+  const today = dateKey()
+  const completedDay = task.completed_at ? dateKey(new Date(task.completed_at)) : null
+  const isDone = task.recurrence === 'none' ? Boolean(task.completed_at) : completedDay === today
+  let state = 'today'
+  if (isDone) state = 'done'
+  else if (task.due_date && task.due_date > today) state = 'upcoming'
+  else if (task.due_date && task.due_date < today) state = 'overdue'
+
+  return {
+    id: task.id,
+    title: task.title,
+    notes: task.notes,
+    category: task.category,
+    visibility: task.visibility,
+    recurrence: task.recurrence,
+    intervalDays: task.interval_days,
+    dueDate: task.due_date,
+    assignedTo: task.assigned_to,
+    createdBy: task.created_by,
+    completedBy: task.completed_by,
+    completedAt: task.completed_at,
+    createdAt: task.created_at,
+    isDone,
+    state,
+    allowedMemberIds: allowed,
+    canComplete: canSeeTask(session, task),
+    canManage: session.role === 'admin' || task.created_by === session.id,
+    isMine: task.assigned_to === session.id,
+  }
+}
+
+function serializeItem(item) {
+  return {
+    id: item.id,
+    name: item.name,
+    quantity: item.quantity,
+    category: item.category,
+    note: item.note,
+    priority: Boolean(item.priority),
+    status: item.status,
+    addedBy: item.added_by,
+    boughtBy: item.bought_by,
+    boughtAt: item.bought_at,
+    createdAt: item.created_at,
+  }
+}
+
+function expenseSplitRows(expenseId) {
+  return db.prepare('SELECT * FROM expense_splits WHERE expense_id = ? ORDER BY member_id ASC').all(expenseId)
+}
+
+function expenseParticipantIds(expenseId) {
+  return expenseSplitRows(expenseId).map((row) => row.member_id)
+}
+
+function canSeeExpense(session, expense) {
+  if (session.role === 'admin') return true
+  if (expense.visibility === 'all') return true
+  return expenseParticipantIds(expense.id).includes(session.id)
+}
+
+function activityIsVisible(session, entry) {
+  if (typeof entry.type !== 'string' || !entry.entity_id) return true
+  if (entry.type.startsWith('task_')) {
+    const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(entry.entity_id)
+    if (!task) return true
+    return canSeeTask(session, task)
+  }
+  if (entry.type.startsWith('expense_')) {
+    const expense = db.prepare('SELECT * FROM expenses WHERE id = ?').get(entry.entity_id)
+    if (!expense) return true
+    return canSeeExpense(session, expense)
+  }
+  return true
+}
+
+function expenseEuro(splitMode, total, value) {
+  const v = Number(value) || 0
+  return splitMode === 'percent' ? (Number(total) * v) / 100 : v
+}
+
+function serializeExpense(expense, session) {
+  const splits = expenseSplitRows(expense.id).map((row) => ({
+    memberId: row.member_id,
+    value: row.value,
+    paid: Boolean(row.paid),
+    paidAt: row.paid_at,
+  }))
+  const mySplit = splits.find((split) => split.memberId === session.id)
+  return {
+    id: expense.id,
+    title: expense.title,
+    total: expense.total,
+    recurring: Boolean(expense.recurring),
+    cycleLabel: expense.cycle_label,
+    splitMode: expense.split_mode,
+    visibility: expense.visibility,
+    createdBy: expense.created_by,
+    createdAt: expense.created_at,
+    splits,
+    allPaid: splits.length > 0 && splits.every((split) => split.paid),
+    paidCount: splits.filter((split) => split.paid).length,
+    myPaid: Boolean(mySplit?.paid),
+    myAmount: mySplit ? expenseEuro(expense.split_mode, expense.total, mySplit.value) : 0,
+    canManage: session.role === 'admin' || expense.created_by === session.id,
+  }
+}
+
+function expenseRecipients(expense, session, { excludeSelf = true } = {}) {
+  const active = householdMembers(session.household_id).map((m) => m.id)
+  let ids
+  if (expense.visibility === 'all') ids = active
+  else {
+    const allowed = new Set(expenseParticipantIds(expense.id))
+    ids = active.filter(
+      (id) => allowed.has(id) || db.prepare('SELECT role FROM members WHERE id = ?').get(id)?.role === 'admin',
+    )
+  }
+  return excludeSelf ? ids.filter((id) => id !== session.id) : ids
+}
+
+function bootstrap(req) {
+  const session = req.session
+  const members = householdMembers(session.household_id)
+  const memberById = new Map(members.map((m) => [m.id, m]))
+
+  const taskRows = db
+    .prepare(
+      `SELECT t.* FROM tasks t
+       WHERE t.household_id = ? AND t.archived = 0
+       ORDER BY COALESCE(t.due_date, '9999-12-31') ASC, t.created_at ASC`,
+    )
+    .all(session.household_id)
+    .filter((task) => canSeeTask(session, task))
+
+  const tasks = taskRows.map((task) => serializeTask(task, session))
+
+  const items = db
+    .prepare(
+      `SELECT * FROM shopping_items WHERE household_id = ?
+       ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END,
+                priority DESC, created_at DESC`,
+    )
+    .all(session.household_id)
+    .map(serializeItem)
+
+  const expenseRows = db
+    .prepare(
+      `SELECT * FROM expenses WHERE household_id = ? AND archived = 0
+       ORDER BY created_at DESC`,
+    )
+    .all(session.household_id)
+    .filter((expense) => canSeeExpense(session, expense))
+  const expenses = expenseRows.map((expense) => serializeExpense(expense, session))
+  const myExpensesPending = expenses
+    .filter((expense) => !expense.myPaid)
+    .reduce((sum, expense) => sum + expense.myAmount, 0)
+
+  const activityRows = db
+    .prepare(
+      `SELECT a.*, m.name AS member_name, m.color AS member_color, m.active AS member_active
+       FROM activity a LEFT JOIN members m ON m.id = a.member_id
+       WHERE a.household_id = ? ORDER BY a.created_at DESC`,
+    )
+    .all(session.household_id)
+    .filter((entry) => activityIsVisible(session, entry))
+
+  const activity = activityRows.slice(0, 80).map((a) => ({
+    id: a.id,
+    memberId: a.member_id,
+    memberName: a.member_name || 'Alguien',
+    memberColor: a.member_color || '#64748B',
+    type: a.type,
+    entityId: a.entity_id,
+    title: a.title,
+    detail: a.detail,
+    createdAt: a.created_at,
+  }))
+
+  const today = dateKey()
+  const dueToday = tasks.filter((t) => !t.isDone && (t.state === 'today' || t.state === 'overdue'))
+  const doneToday = tasks.filter((t) => t.isDone)
+  const pendingItems = items.filter((i) => i.status === 'pending')
+  const boughtItems = items.filter((i) => i.status === 'bought')
+  const weekStart = startOfWeek()
+
+  const taskCounts = new Map()
+  for (const row of db
+    .prepare(
+      `SELECT member_id, COUNT(*) AS n FROM completions
+       WHERE completed_at >= ? AND task_id IN (SELECT id FROM tasks WHERE household_id = ?)
+       GROUP BY member_id`,
+    )
+    .all(weekStart, session.household_id)) {
+    taskCounts.set(row.member_id, row.n)
+  }
+  const buyCounts = new Map()
+  for (const row of db
+    .prepare(
+      `SELECT bought_by AS member_id, COUNT(*) AS n FROM shopping_items
+       WHERE bought_at >= ? AND household_id = ? AND status = 'bought'
+       GROUP BY bought_by`,
+    )
+    .all(weekStart, session.household_id)) {
+    buyCounts.set(row.member_id, row.n)
+  }
+
+  const stats = members
+    .filter((m) => m.active)
+    .map((m) => ({
+      memberId: m.id,
+      tasks: taskCounts.get(m.id) || 0,
+      purchases: buyCounts.get(m.id) || 0,
+      total: (taskCounts.get(m.id) || 0) + (buyCounts.get(m.id) || 0),
+    }))
+    .sort((a, b) => b.total - a.total)
+
+  const unread = activityRows.filter(
+    (a) => a.member_id !== session.id && a.created_at > (session.last_seen_at || '1970-01-01T00:00:00.000Z'),
+  ).length
+
+  return {
+    serverTime: nowIso(),
+    today,
+    weekStart,
+    vapidPublicKey,
+    me: memberById.get(session.id) || publicMember(session),
+    household: req.household,
+    members: members.filter((m) => m.active),
+    formerMembers: members.filter((m) => !m.active),
+    tasks,
+    shopping: items,
+    expenses,
+    activity,
+    stats,
+    unread,
+    summary: {
+      tasksToday: dueToday.length,
+      tasksDoneToday: doneToday.length,
+      overdue: tasks.filter((t) => !t.isDone && t.state === 'overdue').length,
+      shoppingPending: pendingItems.length,
+      shoppingBought: boughtItems.length,
+      expensesPending: myExpensesPending,
+      totalMembers: members.filter((m) => m.active).length,
+    },
+  }
+}
+
+function startOfWeek() {
+  const now = new Date()
+  const day = now.getDay() // 0 domingo
+  const diff = day === 0 ? -6 : 1 - day
+  now.setDate(now.getDate() + diff)
+  now.setHours(0, 0, 0, 0)
+  return now.toISOString()
+}
+
+function createSession(memberId) {
+  const token = crypto.randomBytes(32).toString('hex')
+  db.prepare('INSERT INTO sessions (token, member_id, created_at) VALUES (?, ?, ?)').run(token, memberId, nowIso())
+  return token
+}
+
+/* ---------------- SSE ---------------- */
+
+const streams = new Map()
+
+function broadcast(householdId) {
+  const set = streams.get(householdId)
+  if (!set) return
+  for (const res of set) {
+    try {
+      res.write(`event: change\ndata: ${Date.now()}\n\n`)
+    } catch {
+      set.delete(res)
+    }
+  }
+}
+
+setInterval(() => {
+  for (const set of streams.values()) {
+    for (const res of set) {
+      try {
+        res.write(': ping\n\n')
+      } catch {
+        set.delete(res)
+      }
+    }
+  }
+}, 25_000).unref()
+
+app.get('/api/events', auth, (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream')
+  res.setHeader('Cache-Control', 'no-cache, no-transform')
+  res.setHeader('Connection', 'keep-alive')
+  res.setHeader('X-Accel-Buffering', 'no')
+  res.flushHeaders?.()
+  res.write(`event: hello\ndata: ${Date.now()}\n\n`)
+
+  const set = streams.get(req.household.id) || new Set()
+  set.add(res)
+  streams.set(req.household.id, set)
+
+  req.on('close', () => {
+    set.delete(res)
+    if (!set.size) streams.delete(req.household.id)
+  })
+})
+
+/* ---------------- hogar y acceso ---------------- */
+
+function householdLookup(code) {
+  const household = db.prepare('SELECT * FROM households WHERE code = ?').get(String(code || '').toUpperCase())
+  if (!household) return null
+  const members = db
+    .prepare(
+      `SELECT m.*, (SELECT COUNT(*) FROM push_subscriptions ps WHERE ps.member_id = m.id) AS has_push
+       FROM members m WHERE m.household_id = ? AND m.active = 1 ORDER BY m.created_at ASC`,
+    )
+    .all(household.id)
+    .map(publicMember)
+  return { household: { id: household.id, name: household.name, code: household.code }, members }
+}
+
+app.get('/api/households/lookup', (req, res) => {
+  const found = householdLookup(req.query.code)
+  if (!found) return res.status(404).json({ error: 'No encontramos un hogar con ese código.' })
+  res.json(found)
+})
+
+app.post('/api/setup', (req, res) => {
+  const householdName = clean(req.body.householdName, 60)
+  const name = clean(req.body.name, 40)
+  const pin = req.body.pin
+  const color = COLOR_RE.test(req.body.color || '') ? req.body.color : '#2563EB'
+
+  if (!householdName) return res.status(400).json({ error: 'Ponle un nombre a tu hogar.' })
+  if (!name) return res.status(400).json({ error: 'Escribe tu nombre.' })
+  if (!validPin(pin)) return res.status(400).json({ error: 'El PIN debe tener entre 4 y 6 dígitos.' })
+
+  const householdId = uid()
+  const code = generateHouseholdCode()
+  db.prepare('INSERT INTO households (id, name, code, created_at) VALUES (?, ?, ?, ?)').run(
+    householdId,
+    householdName,
+    code,
+    nowIso(),
+  )
+  const memberId = addMemberRow({ householdId, name, role: 'admin', pin, color })
+  addStarterContent(householdId, memberId)
+  logActivity({
+    householdId,
+    memberId,
+    type: 'member_joined',
+    title: `creó el hogar «${householdName}»`,
+  })
+
+  const session = db
+    .prepare(
+      `SELECT m.*, h.name AS household_name, h.code AS household_code
+       FROM members m JOIN households h ON h.id = m.household_id WHERE m.id = ?`,
+    )
+    .get(memberId)
+  const token = createSession(memberId)
+  res.status(201).json({ token, code, member: publicMember(session) })
+})
+
+app.post('/api/auth/login', (req, res) => {
+  const memberId = clean(req.body.memberId, 80)
+  const code = clean(req.body.code, 40).toUpperCase()
+  const pin = String(req.body.pin || '')
+  if (!memberId || !pin) return res.status(400).json({ error: 'Elige tu perfil y escribe tu PIN.' })
+  if (!code) return res.status(400).json({ error: 'Escribe el código de tu hogar.' })
+
+  const row = db
+    .prepare(
+      `SELECT m.*, h.name AS household_name, h.code AS household_code
+       FROM members m JOIN households h ON h.id = m.household_id
+       WHERE m.id = ? AND m.active = 1 AND h.code = ?`,
+    )
+    .get(memberId, code)
+  if (!row || !verifyPin(pin, row.pin_salt, row.pin_hash)) {
+    return res.status(401).json({ error: 'Ese PIN no coincide. Inténtalo otra vez.' })
+  }
+  const token = createSession(memberId)
+  res.json({
+    token,
+    member: publicMember(row),
+    household: { id: row.household_id, name: row.household_name, code: row.household_code },
+  })
+})
+
+app.post('/api/auth/logout', auth, (req, res) => {
+  db.prepare('DELETE FROM sessions WHERE token = ?').run(req.token)
+  res.json({ ok: true })
+})
+
+app.get('/api/bootstrap', auth, (req, res) => {
+  res.json(bootstrap(req))
+})
+
+app.get('/api/health', (_req, res) => res.json({ ok: true, time: nowIso() }))
+
+/* ---------------- yo ---------------- */
+
+app.patch('/api/me', auth, (req, res) => {
+  const fields = []
+  const values = []
+  const name = clean(req.body.name, 40)
+  const color = req.body.color
+  if (name) {
+    fields.push('name = ?')
+    values.push(name)
+  }
+  if (COLOR_RE.test(color || '')) {
+    fields.push('color = ?')
+    values.push(color)
+  }
+  if (typeof req.body.pushEnabled === 'boolean') {
+    fields.push('push_enabled = ?')
+    values.push(req.body.pushEnabled ? 1 : 0)
+  }
+  if (req.body.pin !== undefined) {
+    if (!validPin(req.body.pin)) return res.status(400).json({ error: 'El PIN debe tener entre 4 y 6 dígitos.' })
+    const row = db.prepare('SELECT pin_salt, pin_hash FROM members WHERE id = ?').get(req.session.id)
+    if (!verifyPin(String(req.body.currentPin || ''), row.pin_salt, row.pin_hash)) {
+      return res.status(403).json({ error: 'El PIN actual no es correcto.' })
+    }
+    const { hash, salt } = hashPin(req.body.pin)
+    fields.push('pin_hash = ?', 'pin_salt = ?')
+    values.push(hash, salt)
+    db.prepare('DELETE FROM sessions WHERE member_id = ? AND token != ?').run(req.session.id, req.token)
+  }
+  if (!fields.length) return res.status(400).json({ error: 'No hay cambios que guardar.' })
+
+  values.push(req.session.id)
+  db.prepare(`UPDATE members SET ${fields.join(', ')} WHERE id = ?`).run(...values)
+  broadcast(req.household.id)
+  res.json({ ok: true })
+})
+
+app.post('/api/activity/seen', auth, (req, res) => {
+  db.prepare('UPDATE members SET last_seen_at = ? WHERE id = ?').run(nowIso(), req.session.id)
+  res.json({ ok: true })
+})
+
+/* ---------------- tareas ---------------- */
+
+function readTaskInput(body, existing = null) {
+  const title = clean(body.title, 120)
+  const notes = cleanMultiline(body.notes, 800)
+  const category = CATEGORIES.has(body.category) ? body.category : 'casa'
+  const visibility = body.visibility === 'selected' ? 'selected' : 'all'
+  const recurrence = RECURRENCES.has(body.recurrence) ? body.recurrence : 'none'
+  const intervalDays = Math.min(365, Math.max(1, Number(body.intervalDays) || 1))
+  const dueDate = validDate(body.dueDate) ? body.dueDate : existing?.due_date || dateKey()
+  const assignedTo = clean(body.assignedTo, 80) || null
+  const memberIds = Array.isArray(body.memberIds) ? [...new Set(body.memberIds.map(String))] : []
+  return { title, notes, category, visibility, recurrence, intervalDays, dueDate, assignedTo, memberIds }
+}
+
+app.post('/api/tasks', auth, (req, res) => {
+  const input = readTaskInput(req.body)
+  if (!input.title) return res.status(400).json({ error: 'La tarea necesita un título.' })
+  if (input.visibility === 'selected' && req.session.role !== 'admin') {
+    return res.status(403).json({ error: 'Solo los administradores pueden crear tareas privadas.' })
+  }
+  if (input.visibility === 'selected' && input.memberIds.length === 0) {
+    return res.status(400).json({ error: 'Elige al menos una persona que pueda ver la tarea.' })
+  }
+  const activeIds = new Set(householdMembers(req.household.id).map((m) => m.id))
+  if (input.assignedTo && !activeIds.has(input.assignedTo)) input.assignedTo = null
+  const members = input.memberIds.filter((id) => activeIds.has(id))
+
+  const id = uid()
+  db.prepare(
+    `INSERT INTO tasks (id, household_id, title, notes, category, visibility, recurrence, interval_days,
+      due_date, assigned_to, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    req.household.id,
+    input.title,
+    input.notes,
+    input.category,
+    input.visibility,
+    input.recurrence,
+    input.intervalDays,
+    input.dueDate,
+    input.assignedTo,
+    req.session.id,
+    nowIso(),
+  )
+  if (input.visibility === 'selected') {
+    const insert = db.prepare('INSERT INTO task_members (task_id, member_id) VALUES (?, ?)')
+    for (const memberId of members) insert.run(id, memberId)
+  }
+
+  logActivity({
+    householdId: req.household.id,
+    memberId: req.session.id,
+    type: 'task_created',
+    entityId: id,
+    title: `añadió «${input.title}»`,
+    detail: input.visibility === 'selected' ? 'Tarea privada' : 'Para toda la familia',
+  })
+
+  const recipients = taskRecipients({ id, visibility: input.visibility }, req.session)
+  notifyHouseholdMembers(recipients, {
+    title: 'Nueva tarea en casa',
+    body: `${req.session.name} añadió «${input.title}»${input.dueDate === dateKey() ? ' para hoy' : ''}.`,
+    url: '/tareas',
+    tag: `task-${id}`,
+  })
+  broadcast(req.household.id)
+  res.status(201).json({ ok: true, id })
+})
+
+app.patch('/api/tasks/:id', auth, (req, res) => {
+  const task = db
+    .prepare('SELECT * FROM tasks WHERE id = ? AND household_id = ? AND archived = 0')
+    .get(req.params.id, req.household.id)
+  if (!task) return res.status(404).json({ error: 'Esa tarea ya no existe.' })
+  if (req.session.role !== 'admin' && task.created_by !== req.session.id) {
+    return res.status(403).json({ error: 'No puedes editar esta tarea.' })
+  }
+  const input = readTaskInput(req.body, task)
+  if (!input.title) return res.status(400).json({ error: 'La tarea necesita un título.' })
+  if (input.visibility === 'selected' && req.session.role !== 'admin') {
+    return res.status(403).json({ error: 'Solo los administradores pueden crear tareas privadas.' })
+  }
+  if (input.visibility === 'selected' && input.memberIds.length === 0) {
+    return res.status(400).json({ error: 'Elige al menos una persona que pueda ver la tarea.' })
+  }
+  const activeIds = new Set(householdMembers(req.household.id).map((m) => m.id))
+  const members = input.memberIds.filter((id) => activeIds.has(id))
+  const assignedTo = input.assignedTo && activeIds.has(input.assignedTo) ? input.assignedTo : null
+
+  db.prepare(
+    `UPDATE tasks SET title=?, notes=?, category=?, visibility=?, recurrence=?, interval_days=?,
+      due_date=?, assigned_to=?, archived=0 WHERE id=?`,
+  ).run(
+    input.title,
+    input.notes,
+    input.category,
+    input.visibility,
+    input.recurrence,
+    input.intervalDays,
+    input.dueDate,
+    assignedTo,
+    task.id,
+  )
+  db.prepare('DELETE FROM task_members WHERE task_id = ?').run(task.id)
+  if (input.visibility === 'selected') {
+    const insert = db.prepare('INSERT INTO task_members (task_id, member_id) VALUES (?, ?)')
+    for (const memberId of members) insert.run(task.id, memberId)
+  }
+  logActivity({
+    householdId: req.household.id,
+    memberId: req.session.id,
+    type: 'task_updated',
+    entityId: task.id,
+    title: `actualizó «${input.title}»`,
+  })
+  broadcast(req.household.id)
+  res.json({ ok: true })
+})
+
+app.delete('/api/tasks/:id', auth, (req, res) => {
+  const task = db
+    .prepare('SELECT * FROM tasks WHERE id = ? AND household_id = ?')
+    .get(req.params.id, req.household.id)
+  if (!task) return res.status(404).json({ error: 'Esa tarea ya no existe.' })
+  if (req.session.role !== 'admin' && task.created_by !== req.session.id) {
+    return res.status(403).json({ error: 'No puedes eliminar esta tarea.' })
+  }
+  db.prepare('UPDATE tasks SET archived = 1 WHERE id = ?').run(task.id)
+  logActivity({
+    householdId: req.household.id,
+    memberId: req.session.id,
+    type: 'task_deleted',
+    entityId: task.id,
+    title: `eliminó «${task.title}»`,
+  })
+  broadcast(req.household.id)
+  res.json({ ok: true })
+})
+
+app.post('/api/tasks/:id/complete', auth, (req, res) => {
+  const task = db
+    .prepare('SELECT * FROM tasks WHERE id = ? AND household_id = ? AND archived = 0')
+    .get(req.params.id, req.household.id)
+  if (!task) return res.status(404).json({ error: 'Esa tarea ya no existe.' })
+  if (!canSeeTask(req.session, task)) {
+    return res.status(403).json({ error: 'Esta tarea no está disponible para tu perfil.' })
+  }
+  const today = dateKey()
+  if (task.recurrence === 'none' && task.completed_at) {
+    return res.status(409).json({ error: 'Esta tarea ya está completada.' })
+  }
+  if (task.recurrence !== 'none' && task.completed_at && dateKey(new Date(task.completed_at)) === today) {
+    return res.status(409).json({ error: 'Ya la completaste hoy. ¡Buen trabajo!' })
+  }
+
+  const prevDue = task.due_date || today
+  const nextDate =
+    task.recurrence === 'none'
+      ? task.due_date
+      : nextDue(prevDue < today ? today : prevDue, task.recurrence, task.interval_days)
+
+  db.prepare('UPDATE tasks SET completed_by = ?, completed_at = ?, due_date = ? WHERE id = ?').run(
+    req.session.id,
+    nowIso(),
+    nextDate,
+    task.id,
+  )
+  db.prepare(
+    'INSERT INTO completions (id, task_id, member_id, completed_at, due_before) VALUES (?, ?, ?, ?, ?)',
+  ).run(uid(), task.id, req.session.id, nowIso(), prevDue)
+
+  logActivity({
+    householdId: req.household.id,
+    memberId: req.session.id,
+    type: 'task_completed',
+    entityId: task.id,
+    title: `completó «${task.title}»`,
+    detail: task.recurrence !== 'none' ? 'Tarea periódica' : '',
+  })
+
+  const recipients = taskRecipients(task, req.session)
+  notifyHouseholdMembers(recipients, {
+    title: 'Tarea completada',
+    body: `${req.session.name} completó «${task.title}».`,
+    url: '/tareas',
+    tag: `task-${task.id}-done`,
+  })
+  broadcast(req.household.id)
+  res.json({ ok: true, nextDue: nextDate })
+})
+
+app.post('/api/tasks/:id/undo', auth, (req, res) => {
+  const task = db
+    .prepare('SELECT * FROM tasks WHERE id = ? AND household_id = ?')
+    .get(req.params.id, req.household.id)
+  if (!task) return res.status(404).json({ error: 'Esa tarea ya no existe.' })
+  if (req.session.role !== 'admin' && task.completed_by !== req.session.id) {
+    return res.status(403).json({ error: 'Solo quien la completó puede deshacerlo.' })
+  }
+  const last = db
+    .prepare('SELECT * FROM completions WHERE task_id = ? ORDER BY completed_at DESC LIMIT 1')
+    .get(task.id)
+
+  db.prepare('UPDATE tasks SET completed_by = NULL, completed_at = NULL, due_date = ? WHERE id = ?').run(
+    task.recurrence === 'none' ? task.due_date : last?.due_before || task.due_date || dateKey(),
+    task.id,
+  )
+  if (last) db.prepare('DELETE FROM completions WHERE id = ?').run(last.id)
+
+  logActivity({
+    householdId: req.household.id,
+    memberId: req.session.id,
+    type: 'task_undone',
+    entityId: task.id,
+    title: `deshizo «${task.title}»`,
+  })
+  broadcast(req.household.id)
+  res.json({ ok: true })
+})
+
+/* ---------------- compras ---------------- */
+
+app.post('/api/shopping', auth, (req, res) => {
+  const name = clean(req.body.name, 90)
+  if (!name) return res.status(400).json({ error: '¿Qué hay que comprar?' })
+  const quantity = clean(req.body.quantity, 30)
+  const category = SHOP_CATEGORIES.has(req.body.category) ? req.body.category : 'otros'
+  const note = clean(req.body.note, 160)
+  const priority = req.body.priority ? 1 : 0
+  const id = uid()
+  db.prepare(
+    `INSERT INTO shopping_items (id, household_id, name, quantity, category, note, priority, added_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(id, req.household.id, name, quantity, category, note, priority, req.session.id, nowIso())
+
+  logActivity({
+    householdId: req.household.id,
+    memberId: req.session.id,
+    type: 'item_added',
+    entityId: id,
+    title: `añadió «${name}» a la compra`,
+  })
+  const recipients = householdMembers(req.household.id)
+    .map((m) => m.id)
+    .filter((id2) => id2 !== req.session.id)
+  notifyHouseholdMembers(recipients, {
+    title: 'Añadido a la lista',
+    body: `${req.session.name} añadió «${name}»${quantity ? ` (${quantity})` : ''}.`,
+    url: '/compras',
+    tag: `shop-${id}`,
+  })
+  broadcast(req.household.id)
+  res.status(201).json({ ok: true, id })
+})
+
+app.patch('/api/shopping/:id', auth, (req, res) => {
+  const item = db
+    .prepare('SELECT * FROM shopping_items WHERE id = ? AND household_id = ?')
+    .get(req.params.id, req.household.id)
+  if (!item) return res.status(404).json({ error: 'Ese producto ya no está en la lista.' })
+  const name = clean(req.body.name, 90) || item.name
+  const quantity = req.body.quantity !== undefined ? clean(req.body.quantity, 30) : item.quantity
+  const category = SHOP_CATEGORIES.has(req.body.category) ? req.body.category : item.category
+  const note = req.body.note !== undefined ? clean(req.body.note, 160) : item.note
+  const priority = req.body.priority !== undefined ? (req.body.priority ? 1 : 0) : item.priority
+  db.prepare('UPDATE shopping_items SET name=?, quantity=?, category=?, note=?, priority=? WHERE id=?').run(
+    name,
+    quantity,
+    category,
+    note,
+    priority,
+    item.id,
+  )
+  broadcast(req.household.id)
+  res.json({ ok: true })
+})
+
+app.post('/api/shopping/:id/buy', auth, (req, res) => {
+  const item = db
+    .prepare('SELECT * FROM shopping_items WHERE id = ? AND household_id = ?')
+    .get(req.params.id, req.household.id)
+  if (!item) return res.status(404).json({ error: 'Ese producto ya no está en la lista.' })
+  if (item.status === 'bought') return res.status(409).json({ error: 'Ya está comprado.' })
+  db.prepare("UPDATE shopping_items SET status='bought', bought_by=?, bought_at=? WHERE id=?").run(
+    req.session.id,
+    nowIso(),
+    item.id,
+  )
+  logActivity({
+    householdId: req.household.id,
+    memberId: req.session.id,
+    type: 'item_bought',
+    entityId: item.id,
+    title: `compró «${item.name}»`,
+  })
+  const recipients = householdMembers(req.household.id)
+    .map((m) => m.id)
+    .filter((id2) => id2 !== req.session.id)
+  notifyHouseholdMembers(recipients, {
+    title: 'Compra hecha',
+    body: `${req.session.name} compró «${item.name}».`,
+    url: '/compras',
+    tag: `shop-${item.id}-done`,
+  })
+  broadcast(req.household.id)
+  res.json({ ok: true })
+})
+
+app.post('/api/shopping/:id/undo', auth, (req, res) => {
+  const item = db
+    .prepare('SELECT * FROM shopping_items WHERE id = ? AND household_id = ?')
+    .get(req.params.id, req.household.id)
+  if (!item) return res.status(404).json({ error: 'Ese producto ya no está en la lista.' })
+  db.prepare("UPDATE shopping_items SET status='pending', bought_by=NULL, bought_at=NULL WHERE id=?").run(item.id)
+  logActivity({
+    householdId: req.household.id,
+    memberId: req.session.id,
+    type: 'item_undone',
+    entityId: item.id,
+    title: `devolvió «${item.name}» a la lista`,
+  })
+  broadcast(req.household.id)
+  res.json({ ok: true })
+})
+
+app.delete('/api/shopping/:id', auth, (req, res) => {
+  const item = db
+    .prepare('SELECT * FROM shopping_items WHERE id = ? AND household_id = ?')
+    .get(req.params.id, req.household.id)
+  if (!item) return res.status(404).json({ error: 'Ese producto ya no está en la lista.' })
+  if (req.session.role !== 'admin' && item.added_by !== req.session.id) {
+    return res.status(403).json({ error: 'Solo quien lo añadió o un administrador puede quitarlo.' })
+  }
+  db.prepare('DELETE FROM shopping_items WHERE id = ?').run(item.id)
+  broadcast(req.household.id)
+  res.json({ ok: true })
+})
+
+app.post('/api/shopping/clear-bought', auth, (req, res) => {
+  const result = db
+    .prepare("DELETE FROM shopping_items WHERE household_id = ? AND status = 'bought'")
+    .run(req.household.id)
+  logActivity({
+    householdId: req.household.id,
+    memberId: req.session.id,
+    type: 'items_cleared',
+    title: `vació ${result.changes} producto(s) comprado(s)`,
+  })
+  broadcast(req.household.id)
+  res.json({ ok: true, cleared: result.changes })
+})
+
+/* ---------------- gastos y facturas ---------------- */
+
+function readExpenseInput(body, existing = null) {
+  const title = clean(body.title, 120)
+  const total = Number.isFinite(Number(body.total)) ? Math.max(0, Number(body.total)) : existing?.total || 0
+  const recurring = Boolean(body.recurring)
+  const cycleLabel = clean(body.cycleLabel, 60)
+  const splitMode = body.splitMode === 'amount' ? 'amount' : 'percent'
+  const visibility = body.visibility === 'selected' ? 'selected' : 'all'
+  const rawSplits = Array.isArray(body.splits) ? body.splits : []
+  const splits = []
+  const seen = new Set()
+  for (const raw of rawSplits) {
+    const memberId = clean(raw?.memberId, 80)
+    if (!memberId || seen.has(memberId)) continue
+    const value = Math.max(0, Number(raw?.value) || 0)
+    seen.add(memberId)
+    splits.push({ memberId, value })
+  }
+  return { title, total, recurring, cycleLabel, splitMode, visibility, splits }
+}
+
+function validateExpenseSplit(input) {
+  const sum = input.splits.reduce((acc, split) => acc + split.value, 0)
+  if (input.splitMode === 'percent' && Math.abs(sum - 100) > 0.02) {
+    return `El reparto por porcentaje debe sumar 100% (ahora suma ${sum.toFixed(1)}%).`
+  }
+  if (input.splitMode === 'amount' && Math.abs(sum - input.total) > 0.02) {
+    return `La suma de las partes (${sum.toFixed(2)} €) debe igualar el importe total (${input.total.toFixed(2)} €).`
+  }
+  return null
+}
+
+function persistExpense(input, householdId, createdBy, existingId = null) {
+  const activeIds = new Set(householdMembers(householdId).map((m) => m.id))
+  const splits = input.splits.filter((split) => activeIds.has(split.memberId))
+  const id = existingId || uid()
+  if (existingId) {
+    db.prepare(
+      `UPDATE expenses SET title=?, total=?, recurring=?, cycle_label=?, split_mode=?, visibility=?, archived=0 WHERE id=?`,
+    ).run(input.title, input.total, input.recurring ? 1 : 0, input.cycleLabel, input.splitMode, input.visibility, id)
+    db.prepare('DELETE FROM expense_splits WHERE expense_id = ?').run(id)
+  } else {
+    db.prepare(
+      `INSERT INTO expenses (id, household_id, title, total, recurring, cycle_label, split_mode, visibility, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(id, householdId, input.title, input.total, input.recurring ? 1 : 0, input.cycleLabel, input.splitMode, input.visibility, createdBy, nowIso())
+  }
+  const insertSplit = db.prepare('INSERT INTO expense_splits (expense_id, member_id, value, paid, paid_at) VALUES (?, ?, ?, 0, NULL)')
+  for (const split of splits) insertSplit.run(id, split.memberId, split.value)
+  return id
+}
+
+app.post('/api/expenses', auth, (req, res) => {
+  const input = readExpenseInput(req.body)
+  if (!input.title) return res.status(400).json({ error: 'Ponle un concepto al gasto.' })
+  if (input.total <= 0) return res.status(400).json({ error: 'El importe total debe ser mayor que cero.' })
+  if (input.splits.length === 0) return res.status(400).json({ error: 'Elige al menos una persona que participe.' })
+  if (input.visibility === 'selected' && req.session.role !== 'admin') {
+    return res.status(403).json({ error: 'Solo los administradores pueden crear gastos privados.' })
+  }
+  const sumError = validateExpenseSplit(input)
+  if (sumError) return res.status(400).json({ error: sumError })
+
+  const id = persistExpense(input, req.household.id, req.session.id)
+  logActivity({
+    householdId: req.household.id,
+    memberId: req.session.id,
+    type: 'expense_created',
+    entityId: id,
+    title: `añadió el gasto «${input.title}»`,
+    detail: `${Number(input.total).toFixed(2)} €`,
+  })
+  const recipients = expenseRecipients({ id, visibility: input.visibility }, req.session)
+  notifyHouseholdMembers(recipients, {
+    title: 'Nuevo gasto en casa',
+    body: `${req.session.name} añadió «${input.title}» (${Number(input.total).toFixed(2)} €).`,
+    url: '/gastos',
+    tag: `expense-${id}`,
+  })
+  broadcast(req.household.id)
+  res.status(201).json({ ok: true, id })
+})
+
+app.patch('/api/expenses/:id', auth, (req, res) => {
+  const expense = db
+    .prepare('SELECT * FROM expenses WHERE id = ? AND household_id = ? AND archived = 0')
+    .get(req.params.id, req.household.id)
+  if (!expense) return res.status(404).json({ error: 'Ese gasto ya no existe.' })
+  if (req.session.role !== 'admin' && expense.created_by !== req.session.id) {
+    return res.status(403).json({ error: 'No puedes editar este gasto.' })
+  }
+  const input = readExpenseInput(req.body, expense)
+  if (!input.title) return res.status(400).json({ error: 'Ponle un concepto al gasto.' })
+  if (input.total <= 0) return res.status(400).json({ error: 'El importe total debe ser mayor que cero.' })
+  if (input.splits.length === 0) return res.status(400).json({ error: 'Elige al menos una persona que participe.' })
+  if (input.visibility === 'selected' && req.session.role !== 'admin') {
+    return res.status(403).json({ error: 'Solo los administradores pueden crear gastos privados.' })
+  }
+  const sumError = validateExpenseSplit(input)
+  if (sumError) return res.status(400).json({ error: sumError })
+
+  persistExpense(input, req.household.id, expense.created_by, expense.id)
+  logActivity({
+    householdId: req.household.id,
+    memberId: req.session.id,
+    type: 'expense_updated',
+    entityId: expense.id,
+    title: `actualizó el gasto «${input.title}»`,
+    detail: `${Number(input.total).toFixed(2)} €`,
+  })
+  broadcast(req.household.id)
+  res.json({ ok: true })
+})
+
+app.delete('/api/expenses/:id', auth, (req, res) => {
+  const expense = db
+    .prepare('SELECT * FROM expenses WHERE id = ? AND household_id = ?')
+    .get(req.params.id, req.household.id)
+  if (!expense) return res.status(404).json({ error: 'Ese gasto ya no existe.' })
+  if (req.session.role !== 'admin' && expense.created_by !== req.session.id) {
+    return res.status(403).json({ error: 'No puedes eliminar este gasto.' })
+  }
+  db.prepare('UPDATE expenses SET archived = 1 WHERE id = ?').run(expense.id)
+  logActivity({
+    householdId: req.household.id,
+    memberId: req.session.id,
+    type: 'expense_deleted',
+    entityId: expense.id,
+    title: `eliminó el gasto «${expense.title}»`,
+  })
+  broadcast(req.household.id)
+  res.json({ ok: true })
+})
+
+app.post('/api/expenses/:id/paid', auth, (req, res) => {
+  const expense = db
+    .prepare('SELECT * FROM expenses WHERE id = ? AND household_id = ? AND archived = 0')
+    .get(req.params.id, req.household.id)
+  if (!expense) return res.status(404).json({ error: 'Ese gasto ya no existe.' })
+  if (!canSeeExpense(req.session, expense)) {
+    return res.status(403).json({ error: 'Este gasto no está disponible para tu perfil.' })
+  }
+  const memberId = clean(req.body.memberId, 80)
+  const paid = Boolean(req.body.paid)
+  const split = db
+    .prepare('SELECT * FROM expense_splits WHERE expense_id = ? AND member_id = ?')
+    .get(expense.id, memberId)
+  if (!split) return res.status(404).json({ error: 'Esa persona no participa en este gasto.' })
+  if (memberId !== req.session.id && req.session.role !== 'admin') {
+    return res.status(403).json({ error: 'Solo puedes marcar tu propia parte como pagada.' })
+  }
+
+  db.prepare('UPDATE expense_splits SET paid = ?, paid_at = ? WHERE expense_id = ? AND member_id = ?').run(
+    paid ? 1 : 0,
+    paid ? nowIso() : null,
+    expense.id,
+    memberId,
+  )
+
+  const amount = expenseEuro(expense.split_mode, expense.total, split.value)
+  const memberName = db.prepare('SELECT name FROM members WHERE id = ?').get(memberId)?.name || 'alguien'
+  logActivity({
+    householdId: req.household.id,
+    memberId: req.session.id,
+    type: 'expense_paid',
+    entityId: expense.id,
+    title: paid
+      ? `marcó pagada la parte de ${memberName} (${amount.toFixed(2)} €)`
+      : `desmarcó la parte de ${memberName}`,
+    detail: expense.title,
+  })
+
+  const recipients = expenseRecipients(expense, req.session)
+  if (paid) {
+    notifyHouseholdMembers(recipients, {
+      title: 'Pago registrado',
+      body: `${req.session.name} marcó pagada la parte de ${memberName} (${amount.toFixed(2)} €) en «${expense.title}».`,
+      url: '/gastos',
+      tag: `expense-${expense.id}-paid`,
+    })
+  }
+  broadcast(req.household.id)
+  res.json({ ok: true })
+})
+
+app.post('/api/expenses/:id/cycle', auth, (req, res) => {
+  const expense = db
+    .prepare('SELECT * FROM expenses WHERE id = ? AND household_id = ? AND archived = 0')
+    .get(req.params.id, req.household.id)
+  if (!expense) return res.status(404).json({ error: 'Ese gasto ya no existe.' })
+  if (req.session.role !== 'admin' && expense.created_by !== req.session.id) {
+    return res.status(403).json({ error: 'No puedes reiniciar este gasto.' })
+  }
+  if (!expense.recurring) return res.status(400).json({ error: 'Solo los gastos recurrentes tienen ciclos.' })
+
+  db.prepare('UPDATE expense_splits SET paid = 0, paid_at = NULL WHERE expense_id = ?').run(expense.id)
+  logActivity({
+    householdId: req.household.id,
+    memberId: req.session.id,
+    type: 'expense_cycle',
+    entityId: expense.id,
+    title: `inició un nuevo ciclo de «${expense.title}»`,
+  })
+  const recipients = expenseRecipients(expense, req.session)
+  notifyHouseholdMembers(recipients, {
+    title: 'Nuevo ciclo de gasto',
+    body: `${req.session.name} abrió el nuevo periodo de «${expense.title}».`,
+    url: '/gastos',
+    tag: `expense-${expense.id}-cycle`,
+  })
+  broadcast(req.household.id)
+  res.json({ ok: true })
+})
+
+/* ---------------- familia ---------------- */
+
+app.get('/api/members', auth, (req, res) => {
+  res.json({
+    members: householdMembers(req.household.id),
+    formerMembers: householdMembers(req.household.id, { activeOnly: false }).filter((m) => !m.active),
+    code: req.household.code,
+  })
+})
+
+app.post('/api/members', auth, adminOnly, (req, res) => {
+  const name = clean(req.body.name, 40)
+  const pin = req.body.pin
+  const role = req.body.role === 'admin' ? 'admin' : 'member'
+  const color = COLOR_RE.test(req.body.color || '') ? req.body.color : '#2563EB'
+  if (!name) return res.status(400).json({ error: 'Escribe el nombre de la persona.' })
+  if (!validPin(pin)) return res.status(400).json({ error: 'El PIN debe tener entre 4 y 6 dígitos.' })
+  const duplicate = db
+    .prepare('SELECT 1 FROM members WHERE household_id = ? AND active = 1 AND lower(name) = lower(?)')
+    .get(req.household.id, name)
+  if (duplicate) return res.status(409).json({ error: 'Ya hay alguien con ese nombre en casa.' })
+
+  const memberId = addMemberRow({ householdId: req.household.id, name, role, pin, color })
+  logActivity({
+    householdId: req.household.id,
+    memberId: req.session.id,
+    type: 'member_joined',
+    entityId: memberId,
+    title: `añadió a ${name} a la familia`,
+  })
+  broadcast(req.household.id)
+  res.status(201).json({ ok: true, id: memberId })
+})
+
+app.patch('/api/members/:id', auth, (req, res) => {
+  const target = db
+    .prepare('SELECT * FROM members WHERE id = ? AND household_id = ?')
+    .get(req.params.id, req.household.id)
+  if (!target) return res.status(404).json({ error: 'Esa persona no está en tu hogar.' })
+  const isSelf = target.id === req.session.id
+  if (req.session.role !== 'admin' && !isSelf) {
+    return res.status(403).json({ error: 'Solo puedes editar tu propio perfil.' })
+  }
+
+  const fields = []
+  const values = []
+  const name = clean(req.body.name, 40)
+  if (name) {
+    fields.push('name = ?')
+    values.push(name)
+  }
+  if (COLOR_RE.test(req.body.color || '')) {
+    fields.push('color = ?')
+    values.push(req.body.color)
+  }
+  if (typeof req.body.pushEnabled === 'boolean') {
+    fields.push('push_enabled = ?')
+    values.push(req.body.pushEnabled ? 1 : 0)
+  }
+  if (req.session.role === 'admin' && (req.body.role === 'admin' || req.body.role === 'member')) {
+    if (target.role === 'admin' && req.body.role === 'member') {
+      const admins = db
+        .prepare("SELECT COUNT(*) AS n FROM members WHERE household_id = ? AND role = 'admin' AND active = 1")
+        .get(req.household.id).n
+      if (admins <= 1) return res.status(400).json({ error: 'El hogar necesita al menos un administrador.' })
+    }
+    fields.push('role = ?')
+    values.push(req.body.role)
+  }
+  if (req.body.pin !== undefined && req.body.pin !== '') {
+    if (!validPin(req.body.pin)) return res.status(400).json({ error: 'El PIN debe tener entre 4 y 6 dígitos.' })
+    if (!isSelf) {
+      const { hash, salt } = hashPin(req.body.pin)
+      fields.push('pin_hash = ?', 'pin_salt = ?')
+      values.push(hash, salt)
+    } else {
+      const check = verifyPin(String(req.body.currentPin || ''), target.pin_salt, target.pin_hash)
+      if (!check) return res.status(403).json({ error: 'El PIN actual no es correcto.' })
+      const { hash, salt } = hashPin(req.body.pin)
+      fields.push('pin_hash = ?', 'pin_salt = ?')
+      values.push(hash, salt)
+    }
+  }
+  if (!fields.length) return res.status(400).json({ error: 'No hay cambios que guardar.' })
+
+  values.push(target.id)
+  db.prepare(`UPDATE members SET ${fields.join(', ')} WHERE id = ?`).run(...values)
+  logActivity({
+    householdId: req.household.id,
+    memberId: req.session.id,
+    type: 'member_updated',
+    entityId: target.id,
+    title: isSelf ? 'actualizó su perfil' : `actualizó el perfil de ${target.name}`,
+  })
+  broadcast(req.household.id)
+  res.json({ ok: true })
+})
+
+app.delete('/api/members/:id', auth, adminOnly, (req, res) => {
+  const target = db
+    .prepare('SELECT * FROM members WHERE id = ? AND household_id = ?')
+    .get(req.params.id, req.household.id)
+  if (!target) return res.status(404).json({ error: 'Esa persona no está en tu hogar.' })
+  if (target.id === req.session.id) return res.status(400).json({ error: 'No puedes quitarte a ti mismo.' })
+  if (target.role === 'admin') {
+    const admins = db
+      .prepare("SELECT COUNT(*) AS n FROM members WHERE household_id = ? AND role = 'admin' AND active = 1")
+      .get(req.household.id).n
+    if (admins <= 1) return res.status(400).json({ error: 'El hogar necesita al menos un administrador.' })
+  }
+  db.prepare('UPDATE members SET active = 0 WHERE id = ?').run(target.id)
+  db.prepare('DELETE FROM push_subscriptions WHERE member_id = ?').run(target.id)
+  db.prepare('DELETE FROM sessions WHERE member_id = ?').run(target.id)
+  logActivity({
+    householdId: req.household.id,
+    memberId: req.session.id,
+    type: 'member_left',
+    entityId: target.id,
+    title: `quitó a ${target.name} del hogar`,
+  })
+  broadcast(req.household.id)
+  res.json({ ok: true })
+})
+
+/* ---------------- push ---------------- */
+
+app.get('/api/push/key', auth, (_req, res) => {
+  res.json({ publicKey: vapidPublicKey })
+})
+
+app.post('/api/push/subscribe', auth, (req, res) => {
+  const sub = req.body?.subscription
+  if (!sub?.endpoint || !sub?.keys?.p256dh || !sub?.keys?.auth) {
+    return res.status(400).json({ error: 'Suscripción push no válida.' })
+  }
+  db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(sub.endpoint)
+  db.prepare(
+    'INSERT INTO push_subscriptions (id, member_id, endpoint, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+  ).run(uid(), req.session.id, sub.endpoint, sub.keys.p256dh, sub.keys.auth, nowIso())
+  db.prepare('UPDATE members SET push_enabled = 1 WHERE id = ?').run(req.session.id)
+  broadcast(req.household.id)
+  res.status(201).json({ ok: true })
+})
+
+app.post('/api/push/unsubscribe', auth, (req, res) => {
+  const endpoint = clean(req.body?.endpoint, 500)
+  if (endpoint) db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ? AND member_id = ?').run(endpoint, req.session.id)
+  broadcast(req.household.id)
+  res.json({ ok: true })
+})
+
+app.post('/api/push/test', auth, async (req, res) => {
+  const { sendToMembers } = await import('./push.js')
+  const result = await sendToMembers([req.session.id], {
+    title: 'NoteHome · avisos activos',
+    body: 'Todo listo: te avisaremos cuando haya tareas o compras nuevas.',
+    url: '/',
+    tag: 'test',
+  })
+  if (!result.sent) {
+    return res.status(409).json({
+      error: 'No hay ninguna suscripción activa en este dispositivo. Activa los avisos primero.',
+    })
+  }
+  res.json({ ok: true, sent: result.sent })
+})
+
+/* ---------------- superadmin ---------------- */
+
+registerAdminRoutes(app)
+
+/* ---------------- frontend (panel táctil) ---------------- */
+
+const PANEL = path.join(__dirname, '..', 'index.html')
+const ADMIN = path.join(__dirname, '..', 'admin.html')
+const PUBLIC_DIR = path.join(__dirname, '..', 'public')
+
+if (fs.existsSync(PUBLIC_DIR)) {
+  app.use(express.static(PUBLIC_DIR, { index: false }))
+}
+
+app.get('/admin', (_req, res) => {
+  if (fs.existsSync(ADMIN)) return res.sendFile(ADMIN)
+  res.status(404).send('Panel de superadmin no encontrado.')
+})
+
+app.use((req, res, next) => {
+  if (req.method !== 'GET' || req.path.startsWith('/api/')) return next()
+  if (fs.existsSync(PANEL)) return res.sendFile(PANEL)
+  next()
+})
+
+app.use((req, res) => {
+  if (req.path.startsWith('/api/')) return res.status(404).json({ error: 'Ruta no encontrada.' })
+  res.status(404).send('NoteHome · panel no encontrado.')
+})
+
+app.use((error, _req, res, _next) => {
+  console.error('[notehome]', error)
+  res.status(500).json({ error: 'Algo salió mal. Inténtalo de nuevo.' })
+})
+
+app.listen(PORT, HOST, () => {
+  console.log(`\n🏠  Panel Hogar en http://localhost:${PORT}`)
+  console.log(`    Panel superadmin en http://localhost:${PORT}/admin`)
+  if (!process.env.SUPERADMIN_PASSWORD) {
+    console.warn('    ⚠️  SUPERADMIN_PASSWORD sin configurar: usando credenciales por defecto (admin / admin). Cámbialas en producción.')
+  }
+})

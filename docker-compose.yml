@@ -1,0 +1,16 @@
+services:
+  app:
+    build: .
+    container_name: panel-hogar
+    ports:
+      - "${PORT:-3001}:3001"
+    environment:
+      PORT: "3001"
+      HOST: "0.0.0.0"
+      SUPERADMIN_USER: "${SUPERADMIN_USER:-admin}"
+      SUPERADMIN_PASSWORD: "${SUPERADMIN_PASSWORD:-admin}"
+      SUPERADMIN_SECRET: "${SUPERADMIN_SECRET:-}"
+      VAPID_SUBJECT: "${VAPID_SUBJECT:-mailto:hola@panelhogar.local}"
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped

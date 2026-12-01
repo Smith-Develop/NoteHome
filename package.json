@@ -1,0 +1,21 @@
+{
+  "name": "panel-hogar",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Panel familiar con compras, tareas, gastos, PIN, push, panel superadmin y despliegue en Docker.",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node server/index.js",
+    "build:css": "tailwindcss -i ./src/tailwind.css -o ./public/tailwind.css --minify",
+    "build": "npm run build:css",
+    "android:manifest": "node scripts/build-android.mjs"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "web-push": "^3.6.7"
+  },
+  "devDependencies": {
+    "tailwindcss": "^3.4.17"
+  }
+}

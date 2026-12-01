@@ -1,0 +1,594 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import crypto from 'node:crypto'
+import { DatabaseSync } from 'node:sqlite'
+
+export const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), 'data')
+fs.mkdirSync(DATA_DIR, { recursive: true })
+
+export const db = new DatabaseSync(path.join(DATA_DIR, 'notehome.db'))
+db.exec('PRAGMA journal_mode = WAL;')
+db.exec('PRAGMA foreign_keys = ON;')
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS households (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  code TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS members (
+  id TEXT PRIMARY KEY,
+  household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'member',
+  pin_hash TEXT NOT NULL,
+  pin_salt TEXT NOT NULL,
+  color TEXT NOT NULL DEFAULT '#2563EB',
+  push_enabled INTEGER NOT NULL DEFAULT 1,
+  active INTEGER NOT NULL DEFAULT 1,
+  last_seen_at TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token TEXT PRIMARY KEY,
+  member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tasks (
+  id TEXT PRIMARY KEY,
+  household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  notes TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT 'casa',
+  visibility TEXT NOT NULL DEFAULT 'all',
+  recurrence TEXT NOT NULL DEFAULT 'none',
+  interval_days INTEGER NOT NULL DEFAULT 1,
+  due_date TEXT,
+  assigned_to TEXT,
+  created_by TEXT NOT NULL,
+  completed_by TEXT,
+  completed_at TEXT,
+  archived INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS task_members (
+  task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  PRIMARY KEY (task_id, member_id)
+);
+
+CREATE TABLE IF NOT EXISTS completions (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  member_id TEXT NOT NULL,
+  completed_at TEXT NOT NULL,
+  due_before TEXT
+);
+
+CREATE TABLE IF NOT EXISTS shopping_items (
+  id TEXT PRIMARY KEY,
+  household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  quantity TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT 'otros',
+  note TEXT NOT NULL DEFAULT '',
+  priority INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'pending',
+  added_by TEXT NOT NULL,
+  bought_by TEXT,
+  bought_at TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS activity (
+  id TEXT PRIMARY KEY,
+  household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+  member_id TEXT NOT NULL,
+  type TEXT NOT NULL,
+  entity_id TEXT,
+  title TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id TEXT PRIMARY KEY,
+  member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  endpoint TEXT NOT NULL UNIQUE,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS expenses (
+  id TEXT PRIMARY KEY,
+  household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  total REAL NOT NULL DEFAULT 0,
+  recurring INTEGER NOT NULL DEFAULT 0,
+  cycle_label TEXT NOT NULL DEFAULT '',
+  split_mode TEXT NOT NULL DEFAULT 'percent',
+  visibility TEXT NOT NULL DEFAULT 'all',
+  created_by TEXT NOT NULL,
+  archived INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS expense_splits (
+  expense_id TEXT NOT NULL REFERENCES expenses(id) ON DELETE CASCADE,
+  member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  value REAL NOT NULL DEFAULT 0,
+  paid INTEGER NOT NULL DEFAULT 0,
+  paid_at TEXT,
+  PRIMARY KEY (expense_id, member_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tasks_household ON tasks(household_id);
+CREATE INDEX IF NOT EXISTS idx_activity_household ON activity(household_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_shopping_household ON shopping_items(household_id);
+CREATE INDEX IF NOT EXISTS idx_completions_task ON completions(task_id, completed_at DESC);
+CREATE INDEX IF NOT EXISTS idx_expenses_household ON expenses(household_id);
+CREATE INDEX IF NOT EXISTS idx_expense_splits_expense ON expense_splits(expense_id);
+`)
+
+export const uid = () => crypto.randomUUID()
+export const nowIso = () => new Date().toISOString()
+
+export function hashPin(pin, salt = crypto.randomBytes(16).toString('hex')) {
+  const hash = crypto.scryptSync(String(pin), salt, 32).toString('hex')
+  return { hash, salt }
+}
+
+export function verifyPin(pin, salt, hash) {
+  const candidate = crypto.scryptSync(String(pin), salt, 32).toString('hex')
+  const a = Buffer.from(candidate, 'hex')
+  const b = Buffer.from(hash, 'hex')
+  return a.length === b.length && crypto.timingSafeEqual(a, b)
+}
+
+/* ---------- fechas (hora local del servidor) ---------- */
+
+export function dateKey(date = new Date()) {
+  const d = typeof date === 'string' ? parseLocalDate(date) : date
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+export function parseLocalDate(value) {
+  if (value instanceof Date) return value
+  const [y, m, d] = String(value).slice(0, 10).split('-').map(Number)
+  return new Date(y, (m || 1) - 1, d || 1, 12, 0, 0)
+}
+
+export function addDays(value, days) {
+  const d = typeof value === 'string' ? parseLocalDate(value) : new Date(value)
+  d.setDate(d.getDate() + days)
+  return dateKey(d)
+}
+
+export function nextDue(value, recurrence, intervalDays = 1) {
+  const base = typeof value === 'string' ? value : dateKey(value)
+  switch (recurrence) {
+    case 'daily':
+      return addDays(base, 1)
+    case 'weekdays': {
+      let next = addDays(base, 1)
+      while ([0, 6].includes(parseLocalDate(next).getDay())) next = addDays(next, 1)
+      return next
+    }
+    case 'weekly':
+      return addDays(base, 7)
+    case 'monthly': {
+      const d = parseLocalDate(base)
+      const targetDay = d.getDate()
+      d.setMonth(d.getMonth() + 1)
+      if (d.getDate() < targetDay) d.setDate(0)
+      return dateKey(d)
+    }
+    case 'custom':
+      return addDays(base, Math.max(1, Number(intervalDays) || 1))
+    default:
+      return null
+  }
+}
+
+export const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+
+export function generateHouseholdCode() {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    let code = ''
+    for (let i = 0; i < 6; i++) {
+      code += CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)]
+    }
+    const exists = db.prepare('SELECT 1 FROM households WHERE code = ?').get(code)
+    if (!exists) return code
+  }
+  return `CASA${Date.now().toString(36).toUpperCase().slice(-4)}`
+}
+
+export function logActivity({ householdId, memberId, type, entityId = null, title, detail = '', createdAt = nowIso() }) {
+  db.prepare(
+    `INSERT INTO activity (id, household_id, member_id, type, entity_id, title, detail, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(uid(), householdId, memberId, type, entityId, title, detail, createdAt)
+}
+
+export function addMemberRow({ householdId, name, role = 'member', pin, color = '#2563EB', pushEnabled = 1 }) {
+  const { hash, salt } = hashPin(pin)
+  const id = uid()
+  db.prepare(
+    `INSERT INTO members (id, household_id, name, role, pin_hash, pin_salt, color, push_enabled, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(id, householdId, name, role, hash, salt, color, pushEnabled ? 1 : 0, nowIso())
+  return id
+}
+
+export function addStarterContent(householdId, adminId) {
+  const today = dateKey()
+  const starter = [
+    {
+      title: 'Lavar los platos',
+      notes: 'Dejar la cocina recogida antes de dormir.',
+      category: 'cocina',
+      recurrence: 'daily',
+      due: today,
+    },
+    {
+      title: 'Sacar la basura',
+      notes: 'Orgánico e inorgánico.',
+      category: 'casa',
+      recurrence: 'weekly',
+      due: today,
+    },
+    {
+      title: 'Hacer la compra de la semana',
+      notes: '',
+      category: 'compras',
+      recurrence: 'weekly',
+      due: addDays(today, 2),
+    },
+  ]
+  for (const item of starter) {
+    db.prepare(
+      `INSERT INTO tasks (id, household_id, title, notes, category, visibility, recurrence, interval_days, due_date, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, 'all', ?, 1, ?, ?, ?)`,
+    ).run(uid(), householdId, item.title, item.notes, item.category, item.recurrence, item.due, adminId, nowIso())
+  }
+  db.prepare(
+    `INSERT INTO shopping_items (id, household_id, name, quantity, category, added_by, created_at)
+     VALUES (?, ?, 'Leche', '1 L', 'lacteos', ?, ?)`,
+  ).run(uid(), householdId, adminId, nowIso())
+}
+
+/* ---------- demo ---------- */
+
+export const DEMO_HOUSEHOLD_ID = 'hh_demo_casa'
+
+export function ensureDemo() {
+  const existing = db.prepare('SELECT id FROM households LIMIT 1').get()
+  if (existing) return
+
+  const householdId = DEMO_HOUSEHOLD_ID
+  db.prepare('INSERT INTO households (id, name, code, created_at) VALUES (?, ?, ?, ?)').run(
+    householdId,
+    'Casa García',
+    'CASA-DEMO',
+    nowIso(),
+  )
+
+  const members = [
+    { id: 'm_papa', name: 'Andrés', role: 'admin', color: '#2563EB' },
+    { id: 'm_mama', name: 'Lucía', role: 'admin', color: '#E11D48' },
+    { id: 'm_abuela', name: 'Elena', role: 'member', color: '#059669' },
+    { id: 'm_tio', name: 'Marco', role: 'member', color: '#D97706' },
+    { id: 'm_sofia', name: 'Sofía', role: 'member', color: '#7C3AED' },
+  ]
+  for (const m of members) {
+    const { hash, salt } = hashPin('1234')
+    db.prepare(
+      `INSERT INTO members (id, household_id, name, role, pin_hash, pin_salt, color, push_enabled, last_seen_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+    ).run(m.id, householdId, m.name, m.role, hash, salt, m.color, nowIso(), nowIso())
+  }
+
+  const today = dateKey()
+  const tasks = [
+    {
+      id: 't_bebe',
+      title: 'Cambiar al bebé',
+      notes: 'Pañal limpio, crema y ropa cómoda.',
+      category: 'bebe',
+      visibility: 'selected',
+      members: ['m_papa', 'm_mama'],
+      recurrence: 'none',
+      due: today,
+      assigned: 'm_papa',
+    },
+    {
+      id: 't_platos',
+      title: 'Lavar los platos',
+      notes: 'Dejar la cocina recogida.',
+      category: 'cocina',
+      visibility: 'all',
+      recurrence: 'daily',
+      due: today,
+    },
+    {
+      id: 't_basura',
+      title: 'Sacar la basura',
+      notes: 'Orgánico antes de las 21:00.',
+      category: 'casa',
+      visibility: 'all',
+      recurrence: 'weekly',
+      due: today,
+    },
+    {
+      id: 't_medicina',
+      title: 'Dar la medicina al bebé',
+      notes: '5 ml después del desayuno.',
+      category: 'salud',
+      visibility: 'selected',
+      members: ['m_papa', 'm_mama'],
+      recurrence: 'daily',
+      due: today,
+      assigned: 'm_mama',
+    },
+    {
+      id: 't_mochila',
+      title: 'Preparar la mochila de Sofía',
+      notes: 'Agenda, estuche y botella de agua.',
+      category: 'escuela',
+      visibility: 'selected',
+      members: ['m_mama', 'm_abuela'],
+      recurrence: 'weekdays',
+      due: today,
+    },
+    {
+      id: 't_plantas',
+      title: 'Regar las plantas',
+      notes: 'Las del balcón y el ficus del salón.',
+      category: 'casa',
+      visibility: 'all',
+      recurrence: 'weekly',
+      due: addDays(today, 2),
+    },
+    {
+      id: 't_bano',
+      title: 'Limpiar el baño',
+      notes: 'Baño pequeño y baño principal.',
+      category: 'casa',
+      visibility: 'all',
+      recurrence: 'weekly',
+      due: addDays(today, 4),
+    },
+    {
+      id: 't_ropa',
+      title: 'Poner una lavadora',
+      notes: 'Ropa clara a 30°.',
+      category: 'casa',
+      visibility: 'all',
+      recurrence: 'weekly',
+      due: addDays(today, -1),
+    },
+    {
+      id: 't_aspirar',
+      title: 'Pasar la aspiradora',
+      notes: 'Salón y pasillo.',
+      category: 'casa',
+      visibility: 'all',
+      recurrence: 'custom',
+      intervalDays: 10,
+      due: today,
+      completedBy: 'm_abuela',
+      completedHoursAgo: 3,
+    },
+    {
+      id: 't_compra',
+      title: 'Ir al supermercado',
+      notes: 'Revisar la lista de compras antes de salir.',
+      category: 'compras',
+      visibility: 'all',
+      recurrence: 'weekly',
+      due: addDays(today, 1),
+    },
+  ]
+
+  for (const t of tasks) {
+    const completedAt = t.completedBy
+      ? new Date(Date.now() - (t.completedHoursAgo || 1) * 3600_000).toISOString()
+      : null
+    const due = completedAt && t.completedBy ? nextDue(t.due, t.recurrence, t.intervalDays) : t.due
+    db.prepare(
+      `INSERT INTO tasks (id, household_id, title, notes, category, visibility, recurrence, interval_days, due_date,
+        assigned_to, created_by, completed_by, completed_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'm_mama', ?, ?, ?)`,
+    ).run(
+      t.id,
+      householdId,
+      t.title,
+      t.notes || '',
+      t.category,
+      t.visibility,
+      t.recurrence,
+      t.intervalDays || 1,
+      due,
+      t.assigned || null,
+      completedAt ? t.completedBy : null,
+      completedAt,
+      new Date(Date.now() - 14 * 24 * 3600_000).toISOString(),
+    )
+
+    if (t.members) {
+      const insert = db.prepare('INSERT INTO task_members (task_id, member_id) VALUES (?, ?)')
+      for (const memberId of t.members) insert.run(t.id, memberId)
+    }
+    if (completedAt) {
+      db.prepare(
+        `INSERT INTO completions (id, task_id, member_id, completed_at, due_before) VALUES (?, ?, ?, ?, ?)`,
+      ).run(uid(), t.id, t.completedBy, completedAt, t.due)
+      logActivity({
+        householdId,
+        memberId: t.completedBy,
+        type: 'task_completed',
+        entityId: t.id,
+        title: `completó «${t.title}»`,
+        createdAt: completedAt,
+      })
+    }
+  }
+
+  const items = [
+    { id: 's_leche', name: 'Leche entera', quantity: '2 L', category: 'lacteos', added: 'm_mama', priority: 1 },
+    { id: 's_pan', name: 'Pan integral', quantity: '1 barra', category: 'panaderia', added: 'm_abuela' },
+    { id: 's_panales', name: 'Pañales talla M', quantity: '1 paquete', category: 'bebe', added: 'm_papa', priority: 1 },
+    { id: 's_platanos', name: 'Plátanos', quantity: '6', category: 'frutas', added: 'm_sofia' },
+    { id: 's_detergente', name: 'Detergente', quantity: '1', category: 'limpieza', added: 'm_tio' },
+    { id: 's_yogur', name: 'Yogures naturales', quantity: '4', category: 'lacteos', added: 'm_mama' },
+    { id: 's_tomates', name: 'Tomates', quantity: '1 kg', category: 'verduras', added: 'm_abuela', priority: 1 },
+  ]
+
+  for (const item of items) {
+    const created = new Date(Date.now() - 26 * 3600_000).toISOString()
+    db.prepare(
+      `INSERT INTO shopping_items (id, household_id, name, quantity, category, priority, added_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(item.id, householdId, item.name, item.quantity, item.category, item.priority || 0, item.added, created)
+  }
+
+  const boughtAt = new Date(Date.now() - 5 * 3600_000).toISOString()
+  db.prepare(
+    `UPDATE shopping_items SET status='bought', bought_by='m_papa', bought_at=? WHERE id='s_yogur'`,
+  ).run(boughtAt)
+  logActivity({
+    householdId,
+    memberId: 'm_papa',
+    type: 'item_bought',
+    entityId: 's_yogur',
+    title: 'compró «Yogures naturales»',
+    createdAt: boughtAt,
+  })
+
+  const expenses = [
+    {
+      id: 'e_alquiler',
+      title: 'Alquiler / Renta del piso',
+      total: 1100,
+      recurring: 1,
+      cycleLabel: 'Mes actual',
+      splitMode: 'percent',
+      visibility: 'all',
+      members: ['m_papa', 'm_mama', 'm_tio'],
+      splits: [
+        { memberId: 'm_papa', value: 45, paid: 1, hoursAgo: 26 },
+        { memberId: 'm_mama', value: 35, paid: 1, hoursAgo: 24 },
+        { memberId: 'm_tio', value: 20, paid: 0 },
+      ],
+    },
+    {
+      id: 'e_luz',
+      title: 'Factura luz y energía',
+      total: 120,
+      recurring: 1,
+      cycleLabel: 'Bimestre actual',
+      splitMode: 'percent',
+      visibility: 'all',
+      members: ['m_papa', 'm_mama', 'm_tio'],
+      splits: [
+        { memberId: 'm_papa', value: 34, paid: 1, hoursAgo: 20 },
+        { memberId: 'm_mama', value: 33, paid: 0 },
+        { memberId: 'm_tio', value: 33, paid: 0 },
+      ],
+    },
+    {
+      id: 'e_farmacia',
+      title: 'Farmacia del bebé',
+      total: 48,
+      recurring: 0,
+      cycleLabel: 'Eventual',
+      splitMode: 'amount',
+      visibility: 'selected',
+      members: ['m_papa', 'm_mama'],
+      splits: [
+        { memberId: 'm_papa', value: 24, paid: 1, hoursAgo: 6 },
+        { memberId: 'm_mama', value: 24, paid: 0 },
+      ],
+    },
+  ]
+
+  const insertExpense = db.prepare(
+    `INSERT INTO expenses (id, household_id, title, total, recurring, cycle_label, split_mode, visibility, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+  const insertSplit = db.prepare(
+    `INSERT INTO expense_splits (expense_id, member_id, value, paid, paid_at) VALUES (?, ?, ?, ?, ?)`,
+  )
+
+  for (const exp of expenses) {
+    insertExpense.run(
+      exp.id,
+      householdId,
+      exp.title,
+      exp.total,
+      exp.recurring,
+      exp.cycleLabel,
+      exp.splitMode,
+      exp.visibility,
+      'm_papa',
+      new Date(Date.now() - 30 * 24 * 3600_000).toISOString(),
+    )
+    for (const sp of exp.splits) {
+      insertSplit.run(
+        exp.id,
+        sp.memberId,
+        sp.value,
+        sp.paid ? 1 : 0,
+        sp.paid ? new Date(Date.now() - (sp.hoursAgo || 1) * 3600_000).toISOString() : null,
+      )
+    }
+  }
+
+  logActivity({
+    householdId,
+    memberId: 'm_papa',
+    type: 'expense_created',
+    entityId: 'e_alquiler',
+    title: 'añadió el gasto «Alquiler / Renta del piso»',
+    detail: '1.100,00 €',
+    createdAt: new Date(Date.now() - 30 * 24 * 3600_000).toISOString(),
+  })
+
+  logActivity({
+    householdId,
+    memberId: 'm_mama',
+    type: 'task_created',
+    entityId: 't_bebe',
+    title: 'añadió «Cambiar al bebé»',
+    detail: 'Solo Andrés y Lucía',
+    createdAt: new Date(Date.now() - 7 * 3600_000).toISOString(),
+  })
+  logActivity({
+    householdId,
+    memberId: 'm_sofia',
+    type: 'item_added',
+    entityId: 's_platanos',
+    title: 'añadió «Plátanos» a la compra',
+    createdAt: new Date(Date.now() - 9 * 3600_000).toISOString(),
+  })
+  logActivity({
+    householdId,
+    memberId: 'm_tio',
+    type: 'item_added',
+    entityId: 's_detergente',
+    title: 'añadió «Detergente» a la compra',
+    createdAt: new Date(Date.now() - 28 * 3600_000).toISOString(),
+  })
+}
+
+ensureDemo()

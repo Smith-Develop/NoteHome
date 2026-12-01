@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Panel Hogar · Superadmin</title>
+  <link rel="stylesheet" href="/tailwind.css" />
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  </style>
+</head>
+<body class="bg-slate-100 text-slate-900 min-h-screen">
+
+  <!-- Acceso -->
+  <div id="login" class="min-h-screen flex items-center justify-center p-6">
+    <div class="w-full max-w-sm bg-white rounded-2xl shadow-lg p-8">
+      <div class="text-center mb-6">
+        <div class="w-12 h-12 mx-auto rounded-xl bg-slate-900 text-white flex items-center justify-center text-xl shadow mb-3">🛡️</div>
+        <h1 class="text-xl font-extrabold">Panel Hogar · Superadmin</h1>
+        <p class="text-sm text-slate-500 mt-1">Administra todas las casas.</p>
+      </div>
+      <form onsubmit="login(event)" class="space-y-4">
+        <label class="block">
+          <span class="text-xs font-bold text-slate-600">Usuario</span>
+          <input id="user" type="text" autocomplete="username" class="mt-1 w-full bg-slate-100 rounded-xl px-4 py-3 font-semibold focus:outline-none focus:ring-2 focus:ring-slate-900" />
+        </label>
+        <label class="block">
+          <span class="text-xs font-bold text-slate-600">Contraseña</span>
+          <input id="password" type="password" autocomplete="current-password" class="mt-1 w-full bg-slate-100 rounded-xl px-4 py-3 font-semibold focus:outline-none focus:ring-2 focus:ring-slate-900" />
+        </label>
+        <button class="w-full py-3 rounded-xl bg-slate-900 text-white font-extrabold active:scale-[0.98]">Entrar</button>
+        <p id="loginError" class="text-sm text-rose-600 font-semibold text-center hidden"></p>
+      </form>
+    </div>
+  </div>
+
+  <!-- Panel -->
+  <div id="dashboard" class="hidden max-w-5xl mx-auto p-4 sm:p-6">
+    <header class="flex items-center justify-between mb-6">
+      <div>
+        <h1 class="text-2xl font-extrabold">🛡️ Superadmin</h1>
+        <p class="text-sm text-slate-500">Todas las casas de la plataforma</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <button onclick="openHouseForm()" class="px-4 py-2 rounded-xl bg-slate-900 text-white font-bold text-sm">+ Nueva casa</button>
+        <button onclick="logout()" class="px-4 py-2 rounded-xl bg-white border border-slate-200 font-bold text-sm hover:bg-slate-50">Salir</button>
+      </div>
+    </header>
+
+    <section id="stats" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mb-6"></section>
+
+    <section class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+      <div class="flex items-center justify-between px-5 py-4 border-b border-slate-100">
+        <h2 class="font-extrabold">Casas</h2>
+        <input id="search" type="text" placeholder="Buscar por nombre o código…" oninput="renderHouseholds()" class="w-56 bg-slate-100 rounded-xl px-3 py-2 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-slate-900" />
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full text-sm">
+          <thead class="bg-slate-50 text-slate-500 text-left">
+            <tr>
+              <th class="px-5 py-3 font-bold">Casa</th>
+              <th class="px-4 py-3 font-bold">Código</th>
+              <th class="px-4 py-3 font-bold text-center">Miembros</th>
+              <th class="px-4 py-3 font-bold text-center">Tareas</th>
+              <th class="px-4 py-3 font-bold text-center">Compra</th>
+              <th class="px-4 py-3 font-bold text-center">Gastos</th>
+              <th class="px-4 py-3 font-bold">Última actividad</th>
+              <th class="px-4 py-3 font-bold text-right">Acciones</th>
+            </tr>
+          </thead>
+          <tbody id="householdRows"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <!-- Detalle de casa -->
+  <div id="detailOverlay" class="fixed inset-0 bg-slate-900/50 hidden items-end sm:items-center justify-center z-40">
+    <div class="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl p-6 max-h-[85vh] overflow-y-auto">
+      <div class="flex items-center justify-between pb-3 border-b border-slate-100 mb-4">
+        <h3 class="text-lg font-extrabold" id="detailTitle">Casa</h3>
+        <button onclick="closeDetail()" class="w-9 h-9 rounded-full bg-slate-100 text-slate-600 font-bold">✕</button>
+      </div>
+      <div id="detailBody"></div>
+    </div>
+  </div>
+
+  <!-- Crear / editar casa -->
+  <div id="formOverlay" class="fixed inset-0 bg-slate-900/50 hidden items-end sm:items-center justify-center z-40">
+    <div class="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl p-6">
+      <div class="flex items-center justify-between pb-3 border-b border-slate-100 mb-4">
+        <h3 class="text-lg font-extrabold" id="formTitle">Nueva casa</h3>
+        <button onclick="closeForm()" class="w-9 h-9 rounded-full bg-slate-100 text-slate-600 font-bold">✕</button>
+      </div>
+      <form onsubmit="submitHouseForm(event)" class="space-y-4">
+        <input type="hidden" id="formId" />
+        <label class="block">
+          <span class="text-xs font-bold text-slate-600">Nombre de la casa</span>
+          <input id="formName" type="text" class="mt-1 w-full bg-slate-100 rounded-xl px-4 py-3 font-semibold focus:outline-none focus:ring-2 focus:ring-slate-900" />
+        </label>
+        <div id="formMemberFields" class="space-y-4">
+          <label class="block">
+            <span class="text-xs font-bold text-slate-600">Nombre del administrador</span>
+            <input id="formMemberName" type="text" class="mt-1 w-full bg-slate-100 rounded-xl px-4 py-3 font-semibold focus:outline-none focus:ring-2 focus:ring-slate-900" />
+          </label>
+          <label class="block">
+            <span class="text-xs font-bold text-slate-600">PIN (4–6 dígitos)</span>
+            <input id="formPin" type="password" inputmode="numeric" maxlength="6" class="mt-1 w-full bg-slate-100 rounded-xl px-4 py-3 font-semibold focus:outline-none focus:ring-2 focus:ring-slate-900" />
+          </label>
+        </div>
+        <button class="w-full py-3 rounded-xl bg-slate-900 text-white font-extrabold active:scale-[0.98]">Guardar</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast"></div>
+
+  <script>
+    const TOKEN_KEY = 'notehome.admin'
+    let TOKEN = localStorage.getItem(TOKEN_KEY)
+    let households = []
+
+    const $ = (s) => document.querySelector(s)
+    const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+    const rel = (iso) => {
+      if (!iso) return '—'
+      const m = Math.round((Date.now() - new Date(iso).getTime()) / 60000)
+      if (m < 1) return 'ahora'
+      if (m < 60) return `hace ${m} min`
+      const h = Math.round(m / 60)
+      if (h < 24) return `hace ${h} h`
+      return `hace ${Math.round(h / 24)} d`
+    }
+
+    async function api(path, opts = {}) {
+      const headers = {}
+      if (opts.body) headers['Content-Type'] = 'application/json'
+      if (TOKEN) headers['Authorization'] = 'Bearer ' + TOKEN
+      const res = await fetch('/api/admin' + path, { method: opts.method || 'GET', headers, body: opts.body ? JSON.stringify(opts.body) : undefined })
+      const data = await res.json().catch(() => null)
+      if (res.status === 401) { localStorage.removeItem(TOKEN_KEY); TOKEN = null; showLogin(); throw new Error('Sesión caducada.') }
+      if (!res.ok) throw new Error((data && data.error) || 'Error.')
+      return data
+    }
+
+    function toast(msg, error) {
+      const el = document.createElement('div')
+      el.className = 'fixed left-1/2 bottom-8 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl text-sm font-bold text-white ' + (error ? 'bg-rose-600' : 'bg-slate-900')
+      el.textContent = msg
+      document.body.appendChild(el)
+      setTimeout(() => el.remove(), 3000)
+    }
+
+    function showLogin() { $('#login').classList.remove('hidden'); $('#dashboard').classList.add('hidden') }
+    function showDashboard() { $('#login').classList.add('hidden'); $('#dashboard').classList.remove('hidden'); load() }
+
+    async function login(e) {
+      e.preventDefault()
+      const user = $('#user').value.trim()
+      const password = $('#password').value
+      try {
+        const res = await fetch('/api/admin/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ user, password }) })
+        const data = await res.json()
+        if (!res.ok) throw new Error(data.error || 'Credenciales incorrectas.')
+        TOKEN = data.token
+        localStorage.setItem(TOKEN_KEY, TOKEN)
+        showDashboard()
+      } catch (err) { const el = $('#loginError'); el.textContent = err.message; el.classList.remove('hidden') }
+    }
+
+    function logout() { localStorage.removeItem(TOKEN_KEY); TOKEN = null; showLogin() }
+
+    async function load() {
+      try {
+        const stats = await api('/stats')
+        renderStats(stats)
+        const list = await api('/households')
+        households = list.households
+        renderHouseholds()
+      } catch (err) { toast(err.message, true) }
+    }
+
+    function renderStats(s) {
+      const cards = [
+        ['🏠', s.households, 'Casas'],
+        ['👥', s.members, 'Miembros'],
+        ['✅', s.tasks, 'Tareas'],
+        ['🛒', s.shopping, 'En compra'],
+        ['🧾', s.expenses, 'Gastos'],
+        ['🕐', s.activity, 'Actividad'],
+      ]
+      $('#stats').innerHTML = cards.map(([icon, n, label]) => `
+        <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4">
+          <div class="text-2xl">${icon}</div>
+          <div class="text-2xl font-extrabold mt-1">${n}</div>
+          <div class="text-xs text-slate-500 font-semibold">${label}</div>
+        </div>
+      `).join('')
+    }
+
+    function renderHouseholds() {
+      const q = ($('#search').value || '').toLowerCase()
+      const rows = households.filter((h) => !q || h.name.toLowerCase().includes(q) || h.code.toLowerCase().includes(q))
+      $('#householdRows').innerHTML = rows.map((h) => `
+        <tr class="border-t border-slate-100 hover:bg-slate-50">
+          <td class="px-5 py-3 font-bold">${esc(h.name)}</td>
+          <td class="px-4 py-3"><span class="font-mono text-xs bg-slate-100 rounded px-2 py-0.5">${esc(h.code)}</span></td>
+          <td class="px-4 py-3 text-center">${h.members}</td>
+          <td class="px-4 py-3 text-center">${h.tasks}</td>
+          <td class="px-4 py-3 text-center">${h.shopping}</td>
+          <td class="px-4 py-3 text-center">${h.expenses}</td>
+          <td class="px-4 py-3 text-slate-500">${rel(h.lastActivity)}</td>
+          <td class="px-4 py-3 text-right whitespace-nowrap">
+            <button onclick="openDetail('${h.id}')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 font-bold text-xs">Ver</button>
+            <button onclick="openHouseForm('${h.id}')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 font-bold text-xs">Editar</button>
+            <button onclick="removeHousehold('${h.id}')" class="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-600 font-bold text-xs">Eliminar</button>
+          </td>
+        </tr>
+      `).join('') || '<tr><td colspan="8" class="px-5 py-8 text-center text-slate-400">No hay casas.</td></tr>'
+    }
+
+    async function openDetail(id) {
+      try {
+        const d = await api('/households/' + id)
+        $('#detailTitle').textContent = d.household.name + ' · ' + d.household.code
+        $('#detailBody').innerHTML = `
+          <div class="grid grid-cols-3 gap-2 text-center mb-4">
+            <div class="bg-slate-50 rounded-xl p-3"><div class="text-lg font-extrabold">${d.household.members}</div><div class="text-xs text-slate-500">Miembros</div></div>
+            <div class="bg-slate-50 rounded-xl p-3"><div class="text-lg font-extrabold">${d.household.tasks}</div><div class="text-xs text-slate-500">Tareas</div></div>
+            <div class="bg-slate-50 rounded-xl p-3"><div class="text-lg font-extrabold">${d.household.expenses}</div><div class="text-xs text-slate-500">Gastos</div></div>
+          </div>
+          <p class="text-xs font-bold text-slate-600 mb-2">Miembros</p>
+          <div class="space-y-2">
+            ${d.members.map((m) => `
+              <div class="flex items-center gap-3 p-2.5 rounded-xl bg-slate-50">
+                <span class="w-9 h-9 rounded-full flex items-center justify-center text-white font-bold" style="background:${esc(m.color)}">${esc(m.name.split(/\s+/).map(x=>x[0]).join('').slice(0,2).toUpperCase())}</span>
+                <div class="flex-1"><p class="font-bold text-sm">${esc(m.name)}${m.role === 'admin' ? ' ★' : ''}</p><p class="text-xs text-slate-400">${m.role === 'admin' ? 'Administrador' : 'Miembro'}${m.active ? '' : ' · inactivo'}</p></div>
+                <button onclick="resetPin('${d.household.id}', '${m.id}', '${esc(m.name)}')" class="px-2.5 py-1.5 rounded-lg bg-slate-200 font-bold text-xs">Resetear PIN</button>
+              </div>
+            `).join('')}
+          </div>
+        `
+        $('#detailOverlay').classList.remove('hidden')
+        $('#detailOverlay').classList.add('flex')
+      } catch (err) { toast(err.message, true) }
+    }
+
+    function closeDetail() { $('#detailOverlay').classList.add('hidden'); $('#detailOverlay').classList.remove('flex') }
+
+    async function removeHousehold(id) {
+      const h = households.find((x) => x.id === id)
+      if (!confirm(`¿Eliminar «${h.name}» y todos sus datos? Esta acción no se puede deshacer.`)) return
+      try {
+        await api('/households/' + id, { method: 'DELETE' })
+        toast(`Casa «${h.name}» eliminada.`, false)
+        await load()
+      } catch (err) { toast(err.message, true) }
+    }
+
+    function openHouseForm(id) {
+      const h = id ? households.find((x) => x.id === id) : null
+      $('#formId').value = h ? h.id : ''
+      $('#formTitle').textContent = h ? 'Editar casa' : 'Nueva casa'
+      $('#formName').value = h ? h.name : ''
+      $('#formMemberName').value = ''
+      $('#formPin').value = ''
+      $('#formMemberFields').classList.toggle('hidden', !!h)
+      $('#formOverlay').classList.remove('hidden')
+      $('#formOverlay').classList.add('flex')
+    }
+
+    function closeForm() { $('#formOverlay').classList.add('hidden'); $('#formOverlay').classList.remove('flex') }
+
+    async function submitHouseForm(e) {
+      e.preventDefault()
+      const id = $('#formId').value
+      const name = $('#formName').value.trim()
+      if (!name) return toast('Ponle nombre a la casa.', true)
+      try {
+        if (id) {
+          await api('/households/' + id, { method: 'PATCH', body: { name } })
+          toast('Casa renombrada.', false)
+        } else {
+          const res = await api('/households', { method: 'POST', body: { name, memberName: $('#formMemberName').value.trim(), pin: $('#formPin').value } })
+          toast(`Casa creada. Código para compartir: ${res.code}`, false)
+        }
+        closeForm()
+        await load()
+      } catch (err) { toast(err.message, true) }
+    }
+
+    async function resetPin(householdId, memberId, memberName) {
+      const pin = prompt(`Nuevo PIN para ${memberName} (4–6 dígitos):`)
+      if (!pin) return
+      try {
+        await api(`/households/${householdId}/members/${memberId}/pin`, { method: 'POST', body: { pin } })
+        toast('PIN actualizado.', false)
+      } catch (err) { toast(err.message, true) }
+    }
+
+    ;(function init() {
+      if (TOKEN) showDashboard()
+      else showLogin()
+    })()
+  </script>
+</body>
+</html>
