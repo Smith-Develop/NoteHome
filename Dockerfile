@@ -17,5 +17,7 @@ COPY server ./server
 COPY index.html ./index.html
 COPY admin.html ./admin.html
 COPY --from=build /app/public ./public
+# Datos persistentes (base SQLite, claves VAPID y secreto de superadmin)
+VOLUME ["/app/data"]
 EXPOSE 3001
 CMD ["node", "server/index.js"]

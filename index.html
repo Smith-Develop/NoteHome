@@ -258,6 +258,8 @@
     // 2. API
     // =========================================================
     const TOKEN_KEY = 'notehome.token'
+    const CODE_KEY = 'notehome.code'
+    const PROFILE_KEY = 'notehome.profile'
     let TOKEN = localStorage.getItem(TOKEN_KEY)
     let DATA = null
     let currentTab = 'compras'
@@ -354,7 +356,8 @@
       if (!auth.selected || auth.pin.length < 4) return
       try {
         const result = await api('/auth/login', { method: 'POST', body: { code: auth.household.code, memberId: auth.selected.id, pin: auth.pin } })
-        localStorage.setItem('notehome.code', result.household.code)
+        localStorage.setItem(CODE_KEY, result.household.code)
+        localStorage.setItem(PROFILE_KEY, auth.selected.id)
         await enterApp(result.token)
       } catch (e) {
         showErr('pinError', e.message)
@@ -374,7 +377,8 @@
       if (!/^\d{4,6}$/.test(pin)) return showErr('createError', 'El PIN debe tener 4–6 dígitos.')
       try {
         const result = await api('/setup', { method: 'POST', body: { householdName, name, pin, color: MEMBER_COLORS[0] } })
-        localStorage.setItem('notehome.code', result.code)
+        localStorage.setItem(CODE_KEY, result.code)
+        localStorage.setItem(PROFILE_KEY, result.member.id)
         await enterApp(result.token)
       } catch (e) { showErr('createError', e.message) }
     }
@@ -394,7 +398,38 @@
       TOKEN = null
       localStorage.removeItem(TOKEN_KEY)
       DATA = null
-      showAuth('code')
+      autoResume()
+    }
+
+    // Reanuda el acceso recordando el código y el perfil: si hay código guardado
+    // (o en la URL ?casa=CODIGO), salta la pantalla de código y va directo al PIN.
+    async function autoResume() {
+      $('#app').classList.add('hidden')
+      $('#authOverlay').classList.remove('hidden')
+
+      const urlCode = new URLSearchParams(location.search).get('casa')
+      if (urlCode) {
+        localStorage.setItem(CODE_KEY, urlCode.trim().toUpperCase())
+        history.replaceState({}, '', location.pathname)
+      }
+
+      const code = localStorage.getItem(CODE_KEY) || ''
+      const profile = localStorage.getItem(PROFILE_KEY) || ''
+      if (code) {
+        try {
+          const found = await api('/households/lookup?code=' + code, {})
+          auth.household = found.household
+          auth.members = found.members
+          auth.selected = profile ? found.members.find((m) => m.id === profile) || null : null
+          auth.pin = ''
+          showAuth(auth.selected ? 'pin' : 'members')
+          return
+        } catch {
+          localStorage.removeItem(CODE_KEY)
+          localStorage.removeItem(PROFILE_KEY)
+        }
+      }
+      showAuth('welcome')
     }
 
     // =========================================================
@@ -444,7 +479,7 @@
     }
 
     async function lookupAndPick(id) {
-      const code = localStorage.getItem('notehome.code') || ''
+      const code = localStorage.getItem(CODE_KEY) || ''
       if (code) {
         try {
           const found = await api('/households/lookup?code=' + code, {})
@@ -971,6 +1006,12 @@
           <button onclick="changeMyPin()" class="text-xs font-bold px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700">Cambiar PIN</button>
         </div>
 
+        <div class="bg-white border border-slate-100 rounded-2xl p-3 space-y-2">
+          <p class="text-sm font-extrabold text-slate-900">Invitar a la casa</p>
+          <p class="text-xs text-slate-500">Comparte el enlace: quien lo abra entra directo a tu casa sin escribir el código.</p>
+          <button onclick="shareHouseLink()" class="w-full flex items-center justify-between px-3 py-2.5 rounded-xl bg-slate-900 text-white font-bold text-sm"><span>📎 Copiar enlace de invitación</span><span class="text-xs opacity-75">?casa=${esc(DATA.household.code)}</span></button>
+        </div>
+
         <div>
           <div class="flex items-center justify-between mb-2">
             <p class="text-sm font-extrabold text-slate-900">Personas en casa</p>
@@ -1003,6 +1044,17 @@
       const next = prompt('PIN nuevo (4–6 dígitos):')
       if (!next || !/^\d{4,6}$/.test(next)) return toast('PIN inválido.', 'error')
       api('/me', { method: 'PATCH', body: { pin: next, currentPin: current } }).then(() => { toast('PIN cambiado.', 'ok'); loadData() }).catch((e) => toast(e.message, 'error'))
+    }
+
+    function shareHouseLink() {
+      const url = `${location.origin}/?casa=${encodeURIComponent(DATA.household.code)}`
+      const done = () => toast('Enlace copiado. Compártelo para entrar sin código.', 'ok')
+      const fallback = () => { prompt('Copia este enlace:', url) }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(url).then(done).catch(fallback)
+      } else {
+        fallback()
+      }
     }
 
     function openAddMember() {
@@ -1162,9 +1214,9 @@
           connectSSE()
           maybeShowTutorial()
           return
-        } catch { doLogoutLocal() }
+        } catch { doLogoutLocal(); return }
       }
-      showAuth('welcome')
+      autoResume()
     })()
   </script>
 </body>
