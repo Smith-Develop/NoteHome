@@ -172,6 +172,14 @@ function serializeTask(task, session) {
     .prepare('SELECT note FROM completions WHERE task_id = ? ORDER BY completed_at DESC LIMIT 1')
     .get(task.id)
 
+  let noteOptions = []
+  try {
+    noteOptions = JSON.parse(task.note_options || '[]')
+  } catch {
+    noteOptions = []
+  }
+  if (!Array.isArray(noteOptions)) noteOptions = []
+
   return {
     id: task.id,
     title: task.title,
@@ -182,6 +190,7 @@ function serializeTask(task, session) {
     intervalDays: task.interval_days,
     weekday: task.weekday,
     allowNotes: Boolean(task.allow_notes),
+    noteOptions,
     multiPerDay,
     completionsToday,
     lastNote: lastCompletion?.note || '',
@@ -201,12 +210,21 @@ function serializeTask(task, session) {
 }
 
 function serializeItem(item) {
+  let stores = []
+  try {
+    stores = JSON.parse(item.stores || '[]')
+  } catch {
+    stores = []
+  }
+  if (!Array.isArray(stores)) stores = []
+  stores = stores.filter((s) => typeof s === 'string' && s).slice(0, 12)
   return {
     id: item.id,
     name: item.name,
     quantity: item.quantity,
     category: item.category,
-    store: item.store || '',
+    store: stores[0] || item.store || '',
+    stores,
     note: item.note,
     priority: Boolean(item.priority),
     status: item.status,
@@ -333,10 +351,11 @@ function bootstrap(req) {
     .all(session.household_id)
     .map((row) => ({ name: row.name, category: row.category, quantity: row.quantity || '', store: row.store || '' }))
 
-  const stores = db
-    .prepare("SELECT DISTINCT store FROM shopping_items WHERE household_id = ? AND store <> '' ORDER BY store COLLATE NOCASE")
-    .all(session.household_id)
-    .map((row) => row.store)
+  const storeSet = new Set()
+  for (const item of items) {
+    for (const s of item.stores) if (s) storeSet.add(s)
+  }
+  const stores = [...storeSet].sort((a, b) => a.localeCompare(b, 'es'))
 
   const expenseRows = db
     .prepare(
@@ -697,7 +716,10 @@ function readTaskInput(body, existing = null) {
   }
   const assignedTo = clean(body.assignedTo, 80) || null
   const memberIds = Array.isArray(body.memberIds) ? [...new Set(body.memberIds.map(String))] : []
-  return { title, notes, category, visibility, recurrence, intervalDays, weekday, allowNotes, multiPerDay, dueDate, assignedTo, memberIds }
+  const noteOptions = Array.isArray(body.noteOptions)
+    ? body.noteOptions.map((option) => clean(option, 40)).filter(Boolean).slice(0, 12)
+    : []
+  return { title, notes, category, visibility, recurrence, intervalDays, weekday, allowNotes, multiPerDay, dueDate, assignedTo, memberIds, noteOptions }
 }
 
 app.post('/api/tasks', auth, (req, res) => {
@@ -716,8 +738,8 @@ app.post('/api/tasks', auth, (req, res) => {
   const id = uid()
   db.prepare(
     `INSERT INTO tasks (id, household_id, title, notes, category, visibility, recurrence, interval_days,
-      weekday, allow_notes, multi_per_day, due_date, assigned_to, created_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      weekday, allow_notes, multi_per_day, note_options, due_date, assigned_to, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     req.household.id,
@@ -730,6 +752,7 @@ app.post('/api/tasks', auth, (req, res) => {
     input.weekday,
     input.allowNotes ? 1 : 0,
     input.multiPerDay ? 1 : 0,
+    JSON.stringify(input.noteOptions),
     input.dueDate,
     input.assignedTo,
     req.session.id,
@@ -782,7 +805,7 @@ app.patch('/api/tasks/:id', auth, (req, res) => {
 
   db.prepare(
     `UPDATE tasks SET title=?, notes=?, category=?, visibility=?, recurrence=?, interval_days=?,
-      weekday=?, allow_notes=?, multi_per_day=?, due_date=?, assigned_to=?, archived=0 WHERE id=?`,
+      weekday=?, allow_notes=?, multi_per_day=?, note_options=?, due_date=?, assigned_to=?, archived=0 WHERE id=?`,
   ).run(
     input.title,
     input.notes,
@@ -793,6 +816,7 @@ app.patch('/api/tasks/:id', auth, (req, res) => {
     input.weekday,
     input.allowNotes ? 1 : 0,
     input.multiPerDay ? 1 : 0,
+    JSON.stringify(input.noteOptions),
     input.dueDate,
     assignedTo,
     task.id,
@@ -934,6 +958,15 @@ app.post('/api/tasks/:id/undo', auth, (req, res) => {
 
 /* ---------------- compras ---------------- */
 
+function readStores(body, fallbackStore = '') {
+  const list = Array.isArray(body.stores)
+    ? body.stores.map((s) => clean(s, 60)).filter(Boolean)
+    : []
+  const unique = [...new Set(list)].slice(0, 12)
+  if (!unique.length && fallbackStore) unique.push(clean(fallbackStore, 60))
+  return unique
+}
+
 app.post('/api/shopping', auth, (req, res) => {
   const name = clean(req.body.name, 90)
   if (!name) return res.status(400).json({ error: '¿Qué hay que comprar?' })
@@ -943,14 +976,15 @@ app.post('/api/shopping', auth, (req, res) => {
   if (already) return res.status(409).json({ error: `«${name}» ya está en la lista.` })
   const quantity = clean(req.body.quantity, 30)
   const category = SHOP_CATEGORIES.has(req.body.category) ? req.body.category : 'otros'
-  const store = clean(req.body.store, 60)
+  const stores = readStores(req.body, clean(req.body.store, 60))
+  const store = stores[0] || ''
   const note = clean(req.body.note, 160)
   const priority = req.body.priority ? 1 : 0
   const id = uid()
   db.prepare(
-    `INSERT INTO shopping_items (id, household_id, name, quantity, category, store, note, priority, added_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(id, req.household.id, name, quantity, category, store, note, priority, req.session.id, nowIso())
+    `INSERT INTO shopping_items (id, household_id, name, quantity, category, store, stores, note, priority, added_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(id, req.household.id, name, quantity, category, store, JSON.stringify(stores), note, priority, req.session.id, nowIso())
 
   logActivity({
     householdId: req.household.id,
@@ -982,11 +1016,13 @@ app.post('/api/shopping/bulk', auth, (req, res) => {
     const key = name.toLowerCase()
     if (!name || seen.has(key)) continue
     seen.add(key)
+    const stores = readStores(source, clean(source.store, 60))
     items.push({
       name,
       quantity: clean(source.quantity, 30),
       category: SHOP_CATEGORIES.has(source.category) ? source.category : 'otros',
-      store: clean(source.store, 60),
+      stores,
+      store: stores[0] || '',
     })
     if (items.length >= 30) break
   }
@@ -1005,12 +1041,12 @@ app.post('/api/shopping/bulk', auth, (req, res) => {
   }
 
   const insert = db.prepare(
-    `INSERT INTO shopping_items (id, household_id, name, quantity, category, store, note, priority, added_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, '', 0, ?, ?)`,
+    `INSERT INTO shopping_items (id, household_id, name, quantity, category, store, stores, note, priority, added_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, '', 0, ?, ?)`,
   )
   const now = nowIso()
   for (const item of newItems) {
-    insert.run(uid(), req.household.id, item.name, item.quantity, item.category, item.store, req.session.id, now)
+    insert.run(uid(), req.household.id, item.name, item.quantity, item.category, item.store, JSON.stringify(item.stores), req.session.id, now)
   }
 
   const names = newItems.map((item) => item.name)
@@ -1042,14 +1078,28 @@ app.patch('/api/shopping/:id', auth, (req, res) => {
   const name = clean(req.body.name, 90) || item.name
   const quantity = req.body.quantity !== undefined ? clean(req.body.quantity, 30) : item.quantity
   const category = SHOP_CATEGORIES.has(req.body.category) ? req.body.category : item.category
-  const store = req.body.store !== undefined ? clean(req.body.store, 60) : item.store
+  let stores
+  let store
+  if (req.body.stores !== undefined || req.body.store !== undefined) {
+    stores = readStores(req.body, item.store)
+    store = stores[0] || ''
+  } else {
+    try {
+      stores = JSON.parse(item.stores || '[]')
+    } catch {
+      stores = []
+    }
+    if (!Array.isArray(stores)) stores = []
+    store = stores[0] || item.store || ''
+  }
   const note = req.body.note !== undefined ? clean(req.body.note, 160) : item.note
   const priority = req.body.priority !== undefined ? (req.body.priority ? 1 : 0) : item.priority
-  db.prepare('UPDATE shopping_items SET name=?, quantity=?, category=?, store=?, note=?, priority=? WHERE id=?').run(
+  db.prepare('UPDATE shopping_items SET name=?, quantity=?, category=?, store=?, stores=?, note=?, priority=? WHERE id=?').run(
     name,
     quantity,
     category,
     store,
+    JSON.stringify(stores),
     note,
     priority,
     item.id,

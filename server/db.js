@@ -173,10 +173,35 @@ try {
 } catch {
   /* la columna ya existe */
 }
+try {
+  db.exec("ALTER TABLE shopping_items ADD COLUMN stores TEXT NOT NULL DEFAULT '[]'")
+} catch {
+  /* la columna ya existe */
+}
+try {
+  db.exec("ALTER TABLE tasks ADD COLUMN note_options TEXT NOT NULL DEFAULT '[]'")
+} catch {
+  /* la columna ya existe */
+}
+
+// Migra la tienda única existente a la lista de tiendas (un producto puede
+// comprarse en varias tiendas). Se conserva `store` como tienda principal.
+try {
+  const rows = db.prepare("SELECT id, store FROM shopping_items WHERE store <> '' AND stores = '[]'").all()
+  const upd = db.prepare('UPDATE shopping_items SET stores = ? WHERE id = ?')
+  for (const row of rows) {
+    upd.run(JSON.stringify([row.store]), row.id)
+  }
+} catch {
+  /* sin productos todavía */
+}
 
 // La tarea de ejemplo del bebé queda como registro repetible con anotaciones.
 try {
   db.prepare("UPDATE tasks SET multi_per_day = 1, allow_notes = 1 WHERE id = 't_bebe'").run()
+  db.prepare("UPDATE tasks SET note_options = ? WHERE id = 't_bebe' AND note_options = '[]'").run(
+    JSON.stringify(['Mojado', 'Sucio', 'Ambos']),
+  )
 } catch {
   /* base de datos sin tareas todavía */
 }
@@ -352,8 +377,8 @@ export function addStarterContent(householdId, adminId) {
     ).run(uid(), householdId, item.title, item.notes, item.category, item.recurrence, item.due, adminId, nowIso())
   }
   db.prepare(
-    `INSERT INTO shopping_items (id, household_id, name, quantity, category, store, added_by, created_at)
-     VALUES (?, ?, 'Leche', '1 L', 'lacteos', 'Mercadona', ?, ?)`,
+    `INSERT INTO shopping_items (id, household_id, name, quantity, category, store, stores, added_by, created_at)
+     VALUES (?, ?, 'Leche', '1 L', 'lacteos', 'Mercadona', '["Mercadona"]', ?, ?)`,
   ).run(uid(), householdId, adminId, nowIso())
 }
 
@@ -400,6 +425,7 @@ export function ensureDemo() {
       recurrence: 'none',
       multiPerDay: 1,
       allowNotes: 1,
+      noteOptions: ['Mojado', 'Sucio', 'Ambos'],
       due: today,
       assigned: 'm_papa',
     },
@@ -499,8 +525,8 @@ export function ensureDemo() {
     const due = completedAt && t.completedBy ? nextDue(t.due, t.recurrence, t.intervalDays) : t.due
     db.prepare(
       `INSERT INTO tasks (id, household_id, title, notes, category, visibility, recurrence, interval_days, allow_notes,
-        multi_per_day, due_date, assigned_to, created_by, completed_by, completed_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'm_mama', ?, ?, ?)`,
+        multi_per_day, note_options, due_date, assigned_to, created_by, completed_by, completed_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'm_mama', ?, ?, ?)`,
     ).run(
       t.id,
       householdId,
@@ -512,6 +538,7 @@ export function ensureDemo() {
       t.intervalDays || 1,
       t.allowNotes ? 1 : 0,
       t.multiPerDay ? 1 : 0,
+      JSON.stringify(t.noteOptions || []),
       due,
       t.assigned || null,
       completedAt ? t.completedBy : null,
@@ -551,9 +578,9 @@ export function ensureDemo() {
   for (const item of items) {
     const created = new Date(Date.now() - 26 * 3600_000).toISOString()
     db.prepare(
-      `INSERT INTO shopping_items (id, household_id, name, quantity, category, store, priority, added_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(item.id, householdId, item.name, item.quantity, item.category, item.store || '', item.priority || 0, item.added, created)
+      `INSERT INTO shopping_items (id, household_id, name, quantity, category, store, stores, priority, added_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(item.id, householdId, item.name, item.quantity, item.category, item.store || '', JSON.stringify(item.store ? [item.store] : []), item.priority || 0, item.added, created)
   }
 
   const boughtAt = new Date(Date.now() - 5 * 3600_000).toISOString()
