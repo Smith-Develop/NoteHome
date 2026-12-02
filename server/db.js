@@ -181,6 +181,25 @@ try {
   /* base de datos sin tareas todavía */
 }
 
+// Los productos de demostración creados antes de existir la columna `store`
+// reciben su tienda para que el filtro por tienda tenga contenido.
+const demoStores = {
+  s_leche: 'Mercadona',
+  s_pan: 'Mercadona',
+  s_panales: 'Día',
+  s_platanos: 'Aldi',
+  s_detergente: 'Día',
+  s_yogur: 'Mercadona',
+  s_tomates: 'Mercadona',
+}
+for (const [itemId, store] of Object.entries(demoStores)) {
+  try {
+    db.prepare("UPDATE shopping_items SET store = ? WHERE id = ? AND store = ''").run(store, itemId)
+  } catch {
+    /* base de datos sin lista de compras todavía */
+  }
+}
+
 // Avatares por defecto para los perfiles de demostración creados antes de
 // que existiera la columna `avatar`.
 const demoAvatars = { m_papa: '👨🏻', m_mama: '👩🏻', m_abuela: '👵🏻', m_tio: '🧔🏻', m_sofia: '👧🏻' }
