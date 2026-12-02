@@ -78,36 +78,18 @@
     .toast--error { background: #dc2626; }
     .toast--ok { background: #059669; }
 
-    /* ---- marco de la app (teléfono centrado) ---- */
+    /* ---- marco de la app (pantalla completa) ---- */
     .app-shell {
       position: relative;
       display: flex;
       flex-direction: column;
-      width: min(100% - 1.5rem, 520px);
-      min-height: calc(100dvh - 1.5rem);
-      margin: 0.75rem auto;
+      width: 100%;
+      min-height: 100dvh;
+      margin: 0;
       overflow: clip;
-      border: 1px solid rgba(255, 255, 255, 0.75);
-      border-radius: 34px;
-      background: linear-gradient(180deg, #ffffff 0%, #f8fafc 55%, #f1f4fa 100%);
-      box-shadow: var(--shadow-lg);
+      background: radial-gradient(circle at 50% 0%, #dbe4f5 0%, #e9edf6 55%, #eef1f8 100%);
     }
     .app-shell.hidden, .app-shell[hidden] { display: none !important; }
-
-    /* forma orgánica decorativa superior (versión clara) */
-    .top-blob {
-      position: absolute;
-      top: -70px;
-      left: -50px;
-      width: 360px;
-      height: 280px;
-      background: linear-gradient(135deg, #c7d2fe 0%, #a5b4fc 100%);
-      border-radius: 70px;
-      transform: rotate(-18deg);
-      z-index: 0;
-      pointer-events: none;
-      opacity: 0.55;
-    }
 
     /* ---- header ---- */
     .app-header {
@@ -126,7 +108,6 @@
       align-items: center;
       justify-content: space-between;
       gap: 1rem;
-      margin-bottom: 0.85rem;
     }
 
     .eyebrow {
@@ -220,9 +201,14 @@
 
     /* ---- grid 2x2 ---- */
     .nav-grid {
+      flex: 1;
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 0.95rem;
+      align-content: center;
+      gap: 1.15rem;
+      width: 100%;
+      max-width: 480px;
+      margin-inline: auto;
       animation: view-in 180ms ease-out;
     }
     .nav-grid[hidden] { display: none; }
@@ -234,9 +220,9 @@
       align-items: center;
       justify-content: space-between;
       aspect-ratio: 1 / 1.02;
-      padding: 0.95rem 0.85rem 1.1rem;
+      padding: 1.15rem 0.95rem 1.35rem;
       border: 1px solid var(--line);
-      border-radius: 26px;
+      border-radius: 28px;
       background: rgba(255, 255, 255, 0.68);
       backdrop-filter: blur(18px);
       -webkit-backdrop-filter: blur(18px);
@@ -256,9 +242,9 @@
     }
 
     .nav-badge {
-      padding: 0.18rem 0.55rem;
+      padding: 0.24rem 0.65rem;
       border-radius: 999px;
-      font-size: 0.68rem;
+      font-size: 0.75rem;
       font-weight: 900;
       background: rgba(15, 23, 42, 0.07);
       color: var(--muted);
@@ -267,20 +253,20 @@
     .nav-circle {
       display: grid;
       place-items: center;
-      width: 3.85rem;
-      height: 3.85rem;
+      width: 4.6rem;
+      height: 4.6rem;
       border-radius: 999px;
       color: #ffffff;
     }
-    .nav-circle svg { width: 1.75rem; height: 1.75rem; }
+    .nav-circle svg { width: 2.1rem; height: 2.1rem; }
     .nav-circle--emerald { background: linear-gradient(135deg, #34d399 0%, #059669 100%); box-shadow: 0 8px 20px rgba(5, 150, 105, 0.3); }
     .nav-circle--blue    { background: linear-gradient(135deg, #60a5fa 0%, #2563eb 100%); box-shadow: 0 8px 20px rgba(37, 99, 235, 0.3); }
     .nav-circle--amber   { background: linear-gradient(135deg, #fbbf24 0%, #d97706 100%); box-shadow: 0 8px 20px rgba(217, 119, 6, 0.3); }
     .nav-circle--violet  { background: linear-gradient(135deg, #a78bfa 0%, #7c3aed 100%); box-shadow: 0 8px 20px rgba(124, 58, 237, 0.3); }
 
     .nav-copy { display: flex; flex-direction: column; align-items: center; }
-    .nav-title { margin: 0; font-size: 0.98rem; font-weight: 800; letter-spacing: -0.01em; color: var(--ink); }
-    .nav-sub { margin: 0.12rem 0 0; color: var(--muted); font-size: 0.68rem; font-weight: 600; }
+    .nav-title { margin: 0; font-size: 1.1rem; font-weight: 800; letter-spacing: -0.01em; color: var(--ink); }
+    .nav-sub { margin: 0.16rem 0 0; color: var(--muted); font-size: 0.74rem; font-weight: 600; }
 
     /* ---- vista ---- */
     .view { display: grid; gap: 0.85rem; animation: view-in 180ms ease-out; }
@@ -761,18 +747,16 @@
 
   <!-- ============ PANEL ============ -->
   <div id="app" class="app-shell hidden">
-    <div class="top-blob" aria-hidden="true"></div>
 
-    <!-- Header & Selector de Perfil -->
+    <!-- Header: nombre de la casa + usuario logado a la derecha -->
     <header class="app-header">
       <div class="header-top">
         <div>
           <p class="eyebrow">Panel compartido</p>
           <h1 id="houseName">Nuestro Hogar</h1>
         </div>
-        <button onclick="openSettings()" class="icon-btn" aria-label="Familia y ajustes">⚙️</button>
+        <div id="profileBar"></div>
       </div>
-      <div class="profiles" id="profileBar" aria-label="Personas en casa"></div>
     </header>
 
     <main class="app-main">
@@ -1144,14 +1128,14 @@
 
     function renderHeader() {
       $('#houseName').textContent = DATA.household.name
-      // Fila de perfiles: todos los miembros; el activo queda marcado. Tocar
-      // a otra persona te lleva a la pantalla de acceso (pide su PIN).
-      $('#profileBar').innerHTML = DATA.members.map((m) => `
-        <button onclick="${m.id === DATA.me.id ? 'openSettings()' : `switchProfile('${m.id}')`}" class="profile ${m.id === DATA.me.id ? 'is-me' : ''}" title="${esc(m.name)}">
-          ${avatar(m, 28)}
-          <span class="profile-name">${esc(m.name)}</span>
+      // En la cabecera solo se ve, arriba a la derecha, la persona logada.
+      const meData = DATA.me
+      $('#profileBar').innerHTML = `
+        <button onclick="openSettings()" class="profile is-me" title="${esc(meData.name)} · Familia y ajustes">
+          ${avatar(meData, 28)}
+          <span class="profile-name">${esc(meData.name)}</span>
         </button>
-      `).join('')
+      `
     }
 
     function switchProfile(id) {
