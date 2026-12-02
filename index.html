@@ -12,9 +12,6 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <link rel="stylesheet" href="/tailwind.css" />
   <style>
-    * { -webkit-tap-highlight-color: transparent; user-select: none; }
-    input, select, textarea { user-select: text; }
-    
     :root {
       --bg: #f4f6fb;
       --surface: #ffffff;
@@ -38,326 +35,55 @@
       --violet-soft: #f5f3ff;
       --indigo: #4f46e5;
       --indigo-soft: #eef2ff;
-      --radius-xl: 26px;
-      --radius-lg: 20px;
-      --radius-md: 15px;
       --shadow-sm: 0 1px 2px rgb(15 23 42 / 0.04), 0 8px 24px rgb(15 23 42 / 0.05);
       --shadow-lg: 0 24px 70px rgb(15 23 42 / 0.18);
-      --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
     }
-
+    * { -webkit-tap-highlight-color: transparent; user-select: none; }
+    input, select, textarea { user-select: text; }
     html { -webkit-text-size-adjust: 100%; }
-    body { margin: 0; min-height: 100dvh; background: var(--bg); color: var(--ink); font-family: var(--font); line-height: 1.45; }
-    button { cursor: pointer; }
-    button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
-      outline: 3px solid rgb(15 23 42 / 0.22); outline-offset: 2px;
+    body {
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background:
+        radial-gradient(circle at 15% 0%, #e0e7ff 0, transparent 32rem),
+        radial-gradient(circle at 90% 10%, #d1fae5 0, transparent 28rem),
+        var(--bg);
+      color: #0f172a;
+      min-height: 100dvh;
     }
+    button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px solid rgb(15 23 42 / 0.22); outline-offset: 2px; }
+    .tap-card { transition: transform 0.14s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.14s ease; }
+    .tap-card:active { transform: scale(0.97); }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    @keyframes slideUp { from { transform: translateY(100%); opacity: 0.5; } to { transform: translateY(0); opacity: 1; } }
+    .animate-sheet { animation: slideUp 0.22s cubic-bezier(0.16, 1, 0.3, 1); }
+    .avatar { display: inline-flex; align-items: center; justify-content: center; border-radius: 9999px; font-weight: 800; color: #fff; flex: 0 0 auto; }
+    .toast { position: fixed; left: 50%; bottom: 100px; transform: translateX(-50%); z-index: 100; max-width: 90%; padding: 10px 16px; border-radius: 14px; background: #0f172a; color: #fff; font-size: 0.82rem; font-weight: 700; box-shadow: 0 12px 30px -12px rgba(0,0,0,.4); animation: slideUp .25s ease; }
+    .toast--error { background: #dc2626; }
+    .toast--ok { background: #059669; }
 
-    /* Toast */
-    .toast-host { position: fixed; inset-inline: 0; bottom: 5.5rem; z-index: 60; display: grid; justify-items: center; gap: 0.4rem; pointer-events: none; }
-    .toast { max-width: min(92vw, 420px); padding: 0.6rem 0.85rem; border-radius: 0.75rem; background: var(--ink); color: #fff; box-shadow: 0 12px 30px rgb(15 23 42 / 0.25); font-size: 0.76rem; font-weight: 700; animation: toast-in 180ms ease; }
-    .toast.is-error { background: var(--rose); }
-    .toast.is-ok { background: var(--emerald); }
-    @keyframes toast-in { from { transform: translateY(0.5rem); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+    /* Tarjetas de navegación: chip de icono y badge con tonos suaves */
+    .nav-chip { display: inline-flex; align-items: center; justify-content: center; }
+    .shadow-soft { box-shadow: var(--shadow-sm); }
+    .shadow-lift { box-shadow: var(--shadow-lg); }
 
-    /* Avatar helper */
-    .avatar { display: inline-grid; place-items: center; border-radius: 999px; font-weight: 800; color: #fff; flex: 0 0 auto; }
-
-    /* Auth overlay */
-    .auth-overlay { position: fixed; inset: 0; z-index: 50; background: var(--bg); display: flex; flex-direction: column; align-items: center; justify-content: flex-start; overflow-y: auto; padding: 1.5rem; }
-    .auth-card { width: 100%; max-width: 420px; background: var(--surface); border-radius: var(--radius-xl); box-shadow: var(--shadow-lg); padding: 1.5rem; }
-    .auth-header { text-align: center; margin-bottom: 1.5rem; }
-    .auth-icon { width: 56px; height: 56px; margin: 0 auto 0.75rem; border-radius: 20px; background: var(--ink); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 1.75rem; box-shadow: 0 12px 30px rgb(15 23 42 / 0.2); }
-    .auth-title { font-size: 1.5rem; font-weight: 900; margin: 0 0 0.25rem; }
-    .auth-sub { color: var(--muted); font-size: 0.875rem; margin: 0; }
-
-    .auth-form { display: flex; flex-direction: column; gap: 1rem; }
-    .field { display: grid; gap: 0.3rem; }
-    .field > label { color: #475569; font-size: 0.68rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; }
-    .field input, .field select, .field textarea { width: 100%; padding: 0.85rem 1rem; border: 1px solid var(--line); border-radius: 1rem; background: var(--surface-soft); color: var(--ink); font-size: 1rem; font-weight: 600; }
-    .field input:focus, .field select:focus, .field textarea:focus { outline: none; border-color: var(--ink); box-shadow: 0 0 0 3px rgb(15 23 42 / 0.1); }
-    .field input::placeholder { color: var(--muted-2); }
-    .btn { padding: 0.85rem 1rem; border: 0; border-radius: 1rem; font-size: 0.9rem; font-weight: 900; transition: transform 150ms ease, filter 150ms ease; }
-    .btn:active { transform: scale(0.98); }
-    .btn-primary { background: var(--ink); color: #fff; }
-    .btn-secondary { background: var(--surface-soft); color: var(--ink); border: 1px solid var(--line); }
-    .btn-tertiary { background: transparent; color: var(--muted); font-weight: 700; padding: 0.5rem; }
-    .btn-danger { background: var(--rose-soft); color: var(--rose); border: 1px solid var(--rose); }
-    .error-msg { color: var(--rose); font-size: 0.8rem; font-weight: 700; text-align: center; min-height: 1.25rem; }
-
-    /* PIN pad */
-    .pin-display { width: 100%; text-align: center; font-size: 2.5rem; font-weight: 900; letter-spacing: 0.5em; padding: 1rem; background: var(--surface-soft); border: 1px solid var(--line); border-radius: 1rem; margin-bottom: 1rem; font-family: monospace; }
-    .pin-pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; max-width: 320px; margin: 0 auto; }
-    .pin-key { aspect-ratio: 1; border: 0; border-radius: 1rem; background: var(--surface-soft); color: var(--ink); font-size: 1.25rem; font-weight: 900; transition: transform 100ms ease, background-color 100ms ease; }
-    .pin-key:hover { background: #eef2f7; }
-    .pin-key:active { transform: scale(0.94); }
-    .pin-key.enter { background: var(--ink); color: #fff; }
-
-    /* App shell */
-    .app-shell { position: relative; display: flex; flex-direction: column; width: 100%; max-width: 560px; min-height: 100dvh; margin: 0 auto; overflow: clip; }
-    .app-header { position: sticky; top: 0; z-index: 20; padding: 1.1rem 1rem 0.75rem; border-bottom: 1px solid var(--line); background: rgb(255 255 255 / 0.88); backdrop-filter: blur(16px); }
-    .header-top { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 0.85rem; }
-    .eyebrow { margin: 0 0 0.15rem; color: var(--indigo); font-size: 0.64rem; font-weight: 900; letter-spacing: 0.12em; text-transform: uppercase; }
-    .app-header h1 { margin: 0; font-size: clamp(1.25rem, 4vw, 1.55rem); font-weight: 900; letter-spacing: -0.03em; line-height: 1.05; }
-    .icon-btn { display: inline-grid; place-items: center; flex: 0 0 auto; width: 2.55rem; height: 2.55rem; border: 0; border-radius: 0.9rem; background: var(--surface-soft); color: var(--muted); font-size: 1rem; transition: transform 160ms ease, background-color 160ms ease; }
-    .icon-btn:hover { background: #eef2f7; }
-    .icon-btn:active { transform: scale(0.94); }
-
-    .profiles { display: flex; align-items: center; gap: 0.55rem; overflow-x: auto; padding-bottom: 0.15rem; scrollbar-width: none; }
-    .profiles::-webkit-scrollbar { display: none; }
-    .profile { display: inline-flex; align-items: center; gap: 0.4rem; flex: 0 0 auto; padding: 0.25rem 0.55rem 0.25rem 0.25rem; border: 1px solid transparent; border-radius: 999px; background: var(--surface-soft); color: var(--muted); font-size: 0.72rem; font-weight: 800; }
-    .profile.is-me { border-color: var(--ink); background: var(--ink); color: #fff; }
-    .profile-avatar { display: inline-grid; place-items: center; width: 1.8rem; height: 1.8rem; border-radius: 999px; color: #fff; font-size: 0.95rem; line-height: 1; }
-
-    .app-main { flex: 1; padding: 1rem 1rem 5.5rem; }
-
-    /* Nav grid */
-    .nav-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; margin-bottom: 1rem; }
-    .nav-card { position: relative; display: flex; flex-direction: column; justify-content: space-between; gap: 0.7rem; min-height: 7.4rem; padding: 0.9rem; border: 2px solid transparent; border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-sm); text-align: left; transition: transform 160ms ease, border-color 160ms ease, box-shadow 160ms ease; }
-    .nav-card:hover { transform: translateY(-1px); }
-    .nav-card:active { transform: scale(0.985); }
-    .nav-card.is-active { border-color: var(--ink); box-shadow: 0 10px 30px rgb(15 23 42 / 0.1); }
-    .nav-top { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
-    .nav-icon { display: grid; place-items: center; width: 2.7rem; height: 2.7rem; border-radius: 1rem; font-size: 1.2rem; }
-    .nav-icon--emerald { background: var(--emerald-soft); }
-    .nav-icon--blue { background: var(--blue-soft); }
-    .nav-icon--amber { background: var(--amber-soft); }
-    .nav-icon--violet { background: var(--violet-soft); }
-    .nav-badge { padding: 0.18rem 0.55rem; border-radius: 999px; font-size: 0.68rem; font-weight: 900; }
-    .nav-badge--emerald { background: var(--emerald-soft); color: #047857; }
-    .nav-badge--blue { background: var(--blue-soft); color: #1d4ed8; }
-    .nav-badge--amber { background: var(--amber-soft); color: #b45309; }
-    .nav-badge--violet { background: var(--violet-soft); color: #6d28d9; }
-    .nav-title { margin: 0; font-size: 0.98rem; font-weight: 900; letter-spacing: -0.01em; }
-    .nav-sub { margin: 0.08rem 0 0; color: var(--muted); font-size: 0.72rem; font-weight: 600; }
-
-    /* View container */
-    .view { display: grid; gap: 0.85rem; }
-
-    /* Panel */
-    .panel { padding: 1rem; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-sm); }
-    .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 0.65rem; margin-bottom: 0.75rem; }
-    .panel-title { margin: 0; font-size: 0.98rem; font-weight: 900; letter-spacing: -0.01em; }
-    .panel-hint { color: var(--muted-2); font-size: 0.68rem; font-weight: 700; }
-
-    /* Store filter */
-    .store-filter { min-width: 0; max-width: 62%; padding: 0.38rem 0.55rem; border: 0; border-radius: 0.75rem; background: var(--surface-soft); color: #475569; font-size: 0.7rem; font-weight: 800; }
-
-    /* Quick form */
-    .quick-form { display: flex; gap: 0.45rem; }
-    .quick-input { flex: 1; min-width: 0; padding: 0.7rem 0.85rem; border: 0; border-radius: 0.9rem; background: var(--surface-soft); color: var(--ink); font-size: 0.84rem; font-weight: 600; }
-    .quick-input::placeholder { color: var(--muted-2); }
-    .btn-primary { flex: 0 0 auto; padding: 0.7rem 0.95rem; border: 0; border-radius: 0.9rem; background: var(--emerald); color: #fff; font-size: 0.8rem; font-weight: 900; transition: transform 150ms ease, filter 150ms ease; }
-    .btn-primary:hover { filter: brightness(1.05); }
-    .btn-primary:active { transform: scale(0.97); }
-    .hint { margin: 0.4rem 0 0; color: var(--muted-2); font-size: 0.67rem; font-weight: 600; }
-
-    /* Chips & suggestions */
-    .chips, .suggestions { display: flex; flex-wrap: wrap; gap: 0.38rem; margin-top: 0.6rem; }
-    .suggestion-label { align-self: center; color: var(--muted-2); font-size: 0.67rem; font-weight: 800; }
-    .suggestion, .chip { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.3rem 0.6rem; border-radius: 999px; font-size: 0.68rem; font-weight: 800; }
-    .suggestion { border: 1px solid var(--emerald-line); background: var(--emerald-soft); color: #047857; }
-    .chip { border: 1px solid var(--emerald-line); background: #fff; color: #065f46; }
-    .chip-remove { display: inline-grid; place-items: center; width: 1rem; height: 1rem; border: 0; border-radius: 999px; background: transparent; color: #059669; font-size: 0.85rem; line-height: 1; }
-
-    /* Draft box */
-    .draft-box { margin-top: 0.65rem; padding: 0.7rem; border: 1px solid var(--emerald-line); border-radius: var(--radius-md); background: var(--emerald-soft); }
-    .draft-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.35rem; }
-    .draft-title { margin: 0; color: #065f46; font-size: 0.72rem; font-weight: 900; }
-    .link-btn { border: 0; background: transparent; color: #047857; padding: 0; font-size: 0.68rem; font-weight: 800; }
-    .btn-review { width: 100%; margin-top: 0.55rem; padding: 0.65rem; border: 0; border-radius: 0.8rem; background: var(--emerald); color: #fff; font-size: 0.76rem; font-weight: 900; }
-
-    /* Store groups */
-    .store-group { margin-top: 0.8rem; }
-    .store-head { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.4rem; }
-    .store-name { color: var(--muted-2); font-size: 0.62rem; font-weight: 900; letter-spacing: 0.08em; text-transform: uppercase; }
-    .store-line { flex: 1; height: 1px; background: var(--line); }
-
-    /* Item rows */
-    .item-row { display: flex; align-items: center; gap: 0.45rem; padding: 0.6rem 0.55rem; border: 1px solid var(--line); border-radius: 0.95rem; background: var(--surface-soft); }
-    .item-row + .item-row { margin-top: 0.42rem; }
-    .item-main { display: flex; align-items: center; gap: 0.6rem; flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; text-align: left; }
-    .check { display: grid; place-items: center; flex: 0 0 auto; width: 1.35rem; height: 1.35rem; border: 2px solid var(--emerald); border-radius: 999px; color: #fff; font-size: 0.7rem; font-weight: 900; }
-    .check.is-done { border-color: var(--emerald); background: var(--emerald); }
-    .item-copy { min-width: 0; }
-    .item-name { margin: 0; overflow: hidden; color: var(--ink); font-size: 0.82rem; font-weight: 800; text-overflow: ellipsis; white-space: nowrap; }
-    .item-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; margin-top: 0.18rem; }
-    .meta-text { color: var(--muted); font-size: 0.68rem; font-weight: 600; }
-    .tag { display: inline-flex; align-items: center; padding: 0.13rem 0.42rem; border-radius: 999px; font-size: 0.6rem; font-weight: 800; white-space: nowrap; }
-    .tag--store { background: #eef2ff; color: #4338ca; }
-    .tag--urgent { background: #fef3c7; color: #92400e; }
-    .tag--note { background: var(--violet-soft); color: #6d28d9; }
-    .tag--repeat { background: var(--emerald-soft); color: #047857; }
-    .tag--private { background: var(--rose-soft); color: #be123c; }
-    .tag--plain { background: #f1f5f9; color: #475569; }
-    .tag--periodic { background: var(--blue-soft); color: #1d4ed8; }
-    .item-remove { flex: 0 0 auto; border: 0; border-radius: 0.5rem; background: transparent; color: var(--muted-2); padding: 0.2rem 0.35rem; font-size: 1.05rem; }
-    .item-remove:hover { color: var(--rose); background: var(--rose-soft); }
-
-    /* Bought items */
-    .bought-box { margin-top: 0.9rem; padding-top: 0.75rem; border-top: 1px solid var(--line); }
-    .bought-row { display: flex; align-items: center; gap: 0.55rem; width: 100%; padding: 0.55rem; border: 1px solid #d1fae5; border-radius: 0.95rem; background: #f0fdf4; text-align: left; }
-    .bought-row + .bought-row { margin-top: 0.42rem; }
-    .bought-check { display: grid; place-items: center; flex: 0 0 auto; width: 1.35rem; height: 1.35rem; border-radius: 999px; background: var(--emerald); color: #fff; font-size: 0.68rem; font-weight: 900; }
-    .bought-name { margin: 0; color: var(--muted); font-size: 0.78rem; font-weight: 700; text-decoration: line-through; }
-    .bought-meta { margin: 0.08rem 0 0; color: #047857; font-size: 0.65rem; font-weight: 800; }
-
-    /* Empty state */
-    .empty { margin: 0; padding: 1.2rem 0.5rem; color: var(--muted-2); font-size: 0.78rem; font-weight: 600; text-align: center; }
-
-    /* Task rows */
-    .task-row { display: flex; align-items: center; gap: 0.4rem; padding: 0.62rem 0.55rem; border: 1px solid var(--line); border-radius: 0.95rem; background: var(--surface-soft); }
-    .task-row + .task-row { margin-top: 0.42rem; }
-    .task-main { display: flex; align-items: center; gap: 0.6rem; flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; text-align: left; }
-    .task-check { display: grid; place-items: center; flex: 0 0 auto; width: 1.35rem; height: 1.35rem; border: 2px solid var(--blue); border-radius: 0.45rem; color: #fff; font-size: 0.7rem; font-weight: 900; }
-    .task-check.is-done { border-color: var(--blue); background: var(--blue); }
-    .task-copy { min-width: 0; }
-    .task-name { margin: 0; color: var(--ink); font-size: 0.82rem; font-weight: 800; }
-    .task-name.is-done { color: var(--muted); text-decoration: line-through; }
-    .task-last-note { margin: 0.12rem 0 0; overflow: hidden; color: var(--muted); font-size: 0.65rem; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-    .task-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; margin-top: 0.22rem; }
-    .task-edit { flex: 0 0 auto; border: 0; border-radius: 0.5rem; background: transparent; color: var(--muted-2); padding: 0.2rem 0.35rem; font-size: 0.95rem; }
-    .task-edit:hover { color: var(--ink); background: #eef2f7; }
-
-    /* Section label */
-    .section-label { margin: 0.95rem 0 0.45rem; color: var(--muted-2); font-size: 0.64rem; font-weight: 900; letter-spacing: 0.08em; text-transform: uppercase; }
-
-    /* Expense cards */
-    .expense-card { padding: 0.85rem; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-soft); }
-    .expense-card + .expense-card { margin-top: 0.65rem; }
-    .expense-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.7rem; margin-bottom: 0.6rem; }
-    .expense-title { margin: 0.2rem 0 0; font-size: 0.9rem; font-weight: 900; }
-    .expense-meta { display: flex; flex-wrap: wrap; gap: 0.3rem; }
-    .expense-total { margin: 0; font-size: 1rem; font-weight: 900; white-space: nowrap; }
-    .expense-cycle { margin: 0.12rem 0 0; color: var(--muted-2); font-size: 0.65rem; font-weight: 600; }
-    .split-row { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; padding: 0.5rem; border: 1px solid var(--line); border-radius: 0.8rem; background: #fff; }
-    .split-row + .split-row { margin-top: 0.38rem; }
-    .split-row.is-paid { border-color: #d1fae5; background: #f0fdf4; }
-    .split-person { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
-    .split-avatar { display: grid; place-items: center; flex: 0 0 auto; width: 1.8rem; height: 1.8rem; border-radius: 999px; color: #fff; font-size: 0.85rem; }
-    .split-name { margin: 0; font-size: 0.74rem; font-weight: 800; }
-    .split-amount { margin: 0.05rem 0 0; color: #475569; font-size: 0.66rem; font-weight: 800; }
-    .paid-btn { flex: 0 0 auto; padding: 0.35rem 0.55rem; border: 1px solid var(--line-strong); border-radius: 0.6rem; background: #fff; color: #334155; font-size: 0.64rem; font-weight: 900; }
-    .paid-btn.is-paid { border-color: var(--emerald); background: var(--emerald); color: #fff; }
-
-    /* Activity */
-    .activity-item { display: flex; align-items: flex-start; gap: 0.55rem; padding: 0.55rem; border: 1px solid var(--line); border-radius: 0.9rem; background: var(--surface-soft); }
-    .activity-item + .activity-item { margin-top: 0.42rem; }
-    .activity-copy { min-width: 0; flex: 1; }
-    .activity-text { margin: 0; color: #334155; font-size: 0.76rem; }
-    .activity-text strong { color: var(--ink); font-weight: 900; }
-    .activity-time { margin: 0.12rem 0 0; color: var(--muted-2); font-size: 0.63rem; font-weight: 600; }
-
-    /* Repeat box */
-    .repeat-box { margin-bottom: 0.8rem; padding: 0.7rem; border: 1px solid var(--emerald-line); border-radius: var(--radius-md); background: var(--emerald-soft); }
-    .repeat-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.35rem; }
-    .repeat-title { margin: 0; color: #047857; font-size: 0.66rem; font-weight: 900; letter-spacing: 0.06em; text-transform: uppercase; }
-    .repeat-row { display: flex; align-items: center; gap: 0.45rem; padding: 0.35rem; border-radius: 0.6rem; background: rgb(255 255 255 / 0.72); }
-    .repeat-row + .repeat-row { margin-top: 0.28rem; }
-    .repeat-text { margin: 0; overflow: hidden; color: #334155; font-size: 0.68rem; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
-    .repeat-text span { color: var(--muted); font-weight: 600; }
-    .repeat-sub { margin: 0.05rem 0 0; color: var(--muted-2); font-size: 0.6rem; font-weight: 600; }
-
-    /* FAB */
-    .fab { position: fixed; right: max(1rem, calc(50% - 280px + 1rem)); bottom: 1.25rem; z-index: 30; display: grid; place-items: center; width: 3.5rem; height: 3.5rem; border: 0; border-radius: 1.15rem; background: var(--ink); color: #fff; box-shadow: 0 14px 34px rgb(15 23 42 / 0.3); font-size: 1.5rem; transition: transform 160ms ease, opacity 160ms ease; }
-    .fab:hover { transform: translateY(-2px); }
-    .fab:active { transform: scale(0.94); }
-    .fab[hidden] { display: none; }
-
-    /* Dialogs / Sheets */
-    .sheet-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 0.8rem; padding: 1rem 1rem 0.7rem; border-bottom: 1px solid var(--line); background: rgb(255 255 255 / 0.96); backdrop-filter: blur(12px); }
-    .sheet-head h2 { margin: 0; font-size: 1.05rem; font-weight: 900; letter-spacing: -0.02em; }
-    .sheet-body { padding: 0.95rem 1rem 1.25rem; overflow-y: auto; overscroll-behavior: contain; }
-    dialog { width: min(100% - 1rem, 560px); max-height: 90dvh; margin: auto auto 0; padding: 0; border: 0; border-radius: var(--radius-xl) var(--radius-xl) 0 0; background: var(--surface); color: var(--ink); box-shadow: var(--shadow-lg); }
-    dialog:modal { overscroll-behavior: contain; }
-    dialog::backdrop { overflow: hidden; overscroll-behavior: contain; background: rgb(15 23 42 / 0.55); backdrop-filter: blur(4px); }
-    dialog[open] { animation: sheet-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1); }
-    @keyframes sheet-in { from { transform: translateY(1.5rem); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
-
-    /* Form fields in dialogs */
-    .field { display: grid; gap: 0.3rem; margin-bottom: 0.7rem; }
-    .field > span, .field > label { color: #475569; font-size: 0.68rem; font-weight: 800; }
-    .field input, .field select, .field textarea { width: 100%; padding: 0.62rem 0.72rem; border: 1px solid var(--line); border-radius: 0.8rem; background: var(--surface-soft); color: var(--ink); font-size: 0.82rem; font-weight: 600; }
-    .field textarea { min-height: 4.5rem; resize: vertical; }
-    .field-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.55rem; }
-
-    /* Review items */
-    .review-item { margin-bottom: 0.65rem; padding: 0.7rem; border: 1px solid var(--line); border-radius: 0.9rem; background: var(--surface-soft); }
-    .review-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.45rem; }
-    .review-name { margin: 0; overflow: hidden; font-size: 0.8rem; font-weight: 900; text-overflow: ellipsis; white-space: nowrap; }
-    .review-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.45rem; margin-bottom: 0.45rem; }
-    .review-label { display: grid; gap: 0.2rem; color: var(--muted); font-size: 0.63rem; font-weight: 800; }
-    .review-label input, .review-label select { width: 100%; padding: 0.48rem 0.55rem; border: 1px solid var(--line); border-radius: 0.65rem; background: #fff; color: var(--ink); font-size: 0.72rem; font-weight: 600; }
-
-    /* Form actions */
-    .form-actions { display: grid; gap: 0.45rem; margin-top: 0.9rem; }
-    .btn-dark, .btn-ghost { width: 100%; padding: 0.78rem; border-radius: 0.9rem; font-size: 0.8rem; font-weight: 900; }
-    .btn-dark { border: 0; background: var(--ink); color: #fff; }
-    .btn-ghost { border: 0; background: transparent; color: var(--muted); }
-
-    /* Note quick buttons */
-    .note-quick { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 0.65rem; }
-    .note-quick button { padding: 0.4rem 0.65rem; border: 1px solid #ddd6fe; border-radius: 0.7rem; background: var(--violet-soft); color: #6d28d9; font-size: 0.7rem; font-weight: 900; }
-
-    /* Switch row for task options */
-    .switch-row { display: flex; align-items: flex-start; gap: 0.6rem; margin-bottom: 0.7rem; padding: 0.7rem; border: 1px solid var(--line); border-radius: 0.9rem; background: var(--surface-soft); cursor: pointer; }
-    .switch-row input { flex: 0 0 auto; width: 1.15rem; height: 1.15rem; margin-top: 0.12rem; accent-color: var(--ink); }
-    .switch-row strong { display: block; color: var(--ink); font-size: 0.76rem; font-weight: 900; }
-    .switch-row small { display: block; margin-top: 0.12rem; color: var(--muted); font-size: 0.66rem; font-weight: 600; line-height: 1.35; }
-
-    /* Settings items */
-    .settings-item { display: flex; align-items: center; gap: 0.75rem; padding: 0.75rem; border: 1px solid var(--line); border-radius: 0.9rem; background: var(--surface); }
-    .settings-item + .settings-item { margin-top: 0.5rem; }
-    .settings-avatar { width: 40px; height: 40px; }
-    .settings-name { font-weight: 900; font-size: 0.875rem; }
-    .settings-role { font-size: 0.75rem; color: var(--muted); }
-    .settings-actions { display: flex; gap: 0.5rem; margin-left: auto; }
-    .settings-btn { padding: 0.35rem 0.65rem; border-radius: 0.5rem; font-size: 0.7rem; font-weight: 800; }
-    .settings-btn-primary { background: var(--ink); color: #fff; border: 0; }
-    .settings-btn-secondary { background: var(--surface-soft); color: var(--ink); border: 1px solid var(--line); }
-    .settings-btn-danger { background: var(--rose-soft); color: var(--rose); border: 1px solid var(--rose); }
-
-    /* Profile modal */
-    .avatar-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 0.375rem; }
-    .avatar-choice { aspect-ratio: 1; border: 2px solid transparent; border-radius: 0.75rem; font-size: 1.5rem; display: flex; align-items: center; justify-content: center; background: var(--surface-soft); transition: all 150ms ease; }
-    .avatar-choice.selected { border-color: var(--ink); background: var(--ink); }
-    .avatar-choice.initial { font-size: 0.625rem; font-weight: 900; color: var(--ink); }
-    .color-choices { display: flex; flex-wrap: wrap; gap: 0.5rem; }
-    .color-choice { width: 2rem; height: 2rem; border-radius: 999px; border: 2px solid #fff; box-shadow: 0 0 0 1px var(--line); transition: transform 150ms ease; }
-    .color-choice.selected { border-color: var(--ink); box-shadow: 0 0 0 2px rgb(15 23 42 / 0.2); transform: scale(1.1); }
-
-    /* Tutorial */
-    .tutorial-overlay { position: fixed; inset: 0; z-index: 50; background: rgb(15 23 42 / 0.6); display: flex; align-items: center; justify-content: center; padding: 1.5rem; }
-    .tutorial-card { width: 100%; max-width: 420px; background: var(--surface); border-radius: var(--radius-xl); padding: 2rem; text-align: center; box-shadow: var(--shadow-lg); }
-    .tutorial-icon { width: 5rem; height: 5rem; margin: 0 auto 1.25rem; border-radius: 20px; background: var(--surface-soft); display: flex; align-items: center; justify-content: center; font-size: 2.5rem; }
-    .tutorial-title { font-size: 1.5rem; font-weight: 900; margin: 0 0 0.75rem; }
-    .tutorial-body { color: var(--muted); line-height: 1.6; margin: 0 0 1.5rem; }
-    .tutorial-dots { display: flex; justify-content: center; gap: 0.375rem; margin-bottom: 1.5rem; }
-    .tutorial-dot { width: 0.5rem; height: 0.5rem; border-radius: 999px; background: var(--line); }
-    .tutorial-dot.active { background: var(--ink); }
-    .tutorial-nav { display: flex; justify-content: space-between; gap: 1rem; }
-    .tutorial-btn { padding: 0.75rem 1.5rem; border-radius: 1rem; font-size: 0.875rem; font-weight: 900; }
-    .tutorial-btn-ghost { background: transparent; color: var(--muted); border: 0; }
-    .tutorial-btn-primary { background: var(--ink); color: #fff; border: 0; }
-
-    @media (min-width: 640px) {
-      dialog { margin: auto; border-radius: var(--radius-xl); }
-      .fab { right: max(1.5rem, calc(50% - 280px + 1.5rem)); bottom: 1.75rem; }
-    }
+    /* Botón flotante: se oculta donde no aplica (compras y actividad). */
+    #fabHost[hidden] { display: none; }
 
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
     }
   </style>
 </head>
-<body>
+<body class="min-h-screen">
+
   <!-- ============ ACCESO (código · perfil · PIN · crear hogar) ============ -->
-  <div id="authOverlay" class="auth-overlay">
-    <div class="auth-card">
-      <div class="auth-header" id="authHeader">
-        <div class="auth-icon">🏠</div>
-        <h1 class="auth-title" id="authTitle">Panel Hogar</h1>
-        <p class="auth-sub" id="authSub">Tu casa, en sintonía.</p>
+  <div id="authOverlay" class="fixed inset-0 z-50 bg-slate-50 flex items-start justify-center overflow-y-auto">
+    <div class="w-full min-h-screen bg-slate-50 px-4 pt-12 pb-10">
+      <div class="text-center mb-6" id="authHeader">
+        <div class="w-14 h-14 mx-auto rounded-2xl bg-slate-900 text-white flex items-center justify-center text-2xl shadow-lg mb-3">🏠</div>
+        <h1 class="text-2xl font-extrabold text-slate-900" id="authTitle">Panel Hogar</h1>
+        <p class="text-sm text-slate-500 mt-1" id="authSub">Tu casa, en sintonía.</p>
       </div>
 
       <!-- paso: bienvenida -->
@@ -370,122 +96,164 @@
           <div class="bg-white rounded-2xl p-3 shadow-sm border border-slate-100"><div class="text-2xl">🛒</div><p class="text-xs font-bold mt-1 text-slate-600">Compras</p></div>
           <div class="bg-white rounded-2xl p-3 shadow-sm border border-slate-100"><div class="text-2xl">🧾</div><p class="text-xs font-bold mt-1 text-slate-600">Gastos</p></div>
         </div>
-        <div class="space-y-3 mt-8 auth-form">
-          <button onclick="showAuth('code')" class="btn btn-primary">Entrar</button>
-          <button onclick="showCreateHousehold()" class="btn btn-secondary">Crear mi casa</button>
+        <div class="space-y-3 mt-8">
+          <button onclick="showAuth('code')" class="w-full py-4 rounded-2xl bg-slate-900 text-white font-extrabold text-lg active:scale-[0.98]">Entrar</button>
+          <button onclick="showCreateHousehold()" class="w-full py-4 rounded-2xl bg-white border-2 border-slate-200 text-slate-800 font-extrabold text-lg active:scale-[0.98]">Crear mi casa</button>
         </div>
         <p class="text-xs text-slate-400 mt-6">Sin anuncios · Sin rastreo · Tus datos, en tu servidor</p>
       </div>
 
       <!-- paso: código -->
-      <div id="authCode" class="auth-form hidden">
-        <div class="field">
-          <label>Código del hogar</label>
-          <input id="codeInput" type="text" autocomplete="off" placeholder="Ej. CASA-DEMO" style="text-transform:uppercase;letter-spacing:0.2em" />
-        </div>
-        <button onclick="lookupCode()" class="btn btn-primary">Entrar</button>
+      <div id="authCode" class="space-y-4 hidden">
+        <label class="block">
+          <span class="text-xs font-bold text-slate-600 mb-1 block">Código del hogar</span>
+          <input id="codeInput" type="text" autocomplete="off" placeholder="Ej. CASA-DEMO"
+            class="w-full bg-white border-2 border-slate-200 rounded-2xl px-4 py-3.5 text-lg font-bold tracking-[0.2em] uppercase focus:outline-none focus:border-slate-900" />
+        </label>
+        <button onclick="lookupCode()" class="w-full py-3.5 rounded-2xl bg-slate-900 text-white font-extrabold active:scale-[0.98]">Entrar</button>
         <p class="text-center text-sm text-slate-500">¿Aún no tenéis casa?</p>
-        <button onclick="showCreateHousehold()" class="btn btn-secondary">Crear un hogar nuevo</button>
-        <p id="codeError" class="error-msg hidden"></p>
+        <button onclick="showCreateHousehold()" class="w-full py-3 rounded-2xl bg-slate-100 text-slate-700 font-bold active:scale-[0.98]">Crear un hogar nuevo</button>
+        <p id="codeError" class="text-sm text-rose-600 font-semibold text-center hidden"></p>
       </div>
 
       <!-- paso: perfil -->
-      <div id="authMembers" class="auth-form hidden">
+      <div id="authMembers" class="space-y-3 hidden">
         <p class="text-sm text-slate-500 text-center mb-4">¿Quién eres? Elige tu perfil.</p>
         <div id="authMemberList" class="space-y-2"></div>
-        <button onclick="authBackToCode()" class="btn btn-tertiary">← Cambiar de hogar</button>
+        <button onclick="authBackToCode()" class="w-full py-2.5 text-slate-500 font-bold">← Cambiar de hogar</button>
       </div>
 
       <!-- paso: PIN -->
-      <div id="authPin" class="auth-form hidden">
+      <div id="authPin" class="hidden">
         <div id="authPinHead" class="text-center mb-5"></div>
-        <div class="pin-display" id="pinInput" readonly aria-label="PIN">••••</div>
-        <div class="pin-pad" id="pinPad"></div>
-        <p id="pinError" class="error-msg hidden"></p>
-        <button onclick="authBackToMembers()" class="btn btn-tertiary mt-2">← Elegir otro perfil</button>
+        <input id="pinInput" type="password" inputmode="numeric" readonly placeholder="••••"
+          class="w-full text-center text-3xl font-black tracking-[0.4em] bg-white border-2 border-slate-200 rounded-2xl py-4 mb-4 focus:outline-none" />
+        <div id="pinPad" class="grid grid-cols-3 gap-2.5 max-w-xs mx-auto"></div>
+        <p id="pinError" class="text-sm text-rose-600 font-semibold text-center mt-3 hidden"></p>
+        <button onclick="authBackToMembers()" class="w-full py-2.5 text-slate-500 font-bold mt-4">← Elegir otro perfil</button>
       </div>
 
       <!-- paso: crear hogar -->
-      <div id="authCreate" class="auth-form hidden">
-        <div class="field">
-          <label>Nombre del hogar</label>
-          <input id="createHouseName" type="text" placeholder="Ej. Casa García" />
-        </div>
-        <div class="field">
-          <label>Tu nombre</label>
-          <input id="createName" type="text" placeholder="Ej. Andrés" />
-        </div>
-        <div class="field">
-          <label>Tu PIN (4–6 dígitos)</label>
-          <input id="createPin" type="password" inputmode="numeric" placeholder="••••" maxlength="6" style="letter-spacing:0.3em;font-family:monospace" />
-        </div>
-        <button onclick="submitCreateHousehold()" class="btn btn-primary">Crear hogar</button>
-        <button onclick="authBackToCode()" class="btn btn-tertiary">← Volver</button>
-        <p id="createError" class="error-msg hidden"></p>
+      <div id="authCreate" class="space-y-4 hidden">
+        <label class="block">
+          <span class="text-xs font-bold text-slate-600 mb-1 block">Nombre del hogar</span>
+          <input id="createHouseName" type="text" placeholder="Ej. Casa García" class="w-full bg-white border-2 border-slate-200 rounded-2xl px-4 py-3.5 font-bold focus:outline-none focus:border-slate-900" />
+        </label>
+        <label class="block">
+          <span class="text-xs font-bold text-slate-600 mb-1 block">Tu nombre</span>
+          <input id="createName" type="text" placeholder="Ej. Andrés" class="w-full bg-white border-2 border-slate-200 rounded-2xl px-4 py-3.5 font-bold focus:outline-none focus:border-slate-900" />
+        </label>
+        <label class="block">
+          <span class="text-xs font-bold text-slate-600 mb-1 block">Tu PIN (4–6 dígitos)</span>
+          <input id="createPin" type="password" inputmode="numeric" placeholder="••••" maxlength="6" class="w-full bg-white border-2 border-slate-200 rounded-2xl px-4 py-3.5 text-xl font-bold tracking-[0.3em] focus:outline-none focus:border-slate-900" />
+        </label>
+        <button onclick="submitCreateHousehold()" class="w-full py-3.5 rounded-2xl bg-slate-900 text-white font-extrabold active:scale-[0.98]">Crear hogar</button>
+        <button onclick="authBackToCode()" class="w-full py-2.5 text-slate-500 font-bold">← Volver</button>
+        <p id="createError" class="text-sm text-rose-600 font-semibold text-center hidden"></p>
       </div>
     </div>
   </div>
 
   <!-- ============ PANEL ============ -->
-  <div id="app" class="app-shell hidden">
-    <header class="app-header">
-      <div class="header-top">
+  <div id="app" class="w-full bg-slate-50 min-h-screen flex flex-col relative pb-24 hidden">
+
+    <!-- Header & Selector de Perfil -->
+    <header class="bg-white border-b border-slate-200/80 px-4 pt-4 pb-3 sticky top-0 z-20">
+      <div class="flex items-center justify-between mb-3">
         <div>
-          <p class="eyebrow">Panel compartido</p>
-          <h1 id="houseName">Nuestro Hogar</h1>
+          <span class="text-[11px] font-bold uppercase tracking-wider text-indigo-600">Panel Compartido</span>
+          <h1 class="text-xl font-extrabold text-slate-900 leading-tight" id="houseName">Nuestro Hogar</h1>
         </div>
-        <button type="button" class="icon-btn" onclick="openSettings()" aria-label="Familia y ajustes">⚙️</button>
+        <button onclick="openSettings()" title="Familia y ajustes"
+          class="w-10 h-10 rounded-xl bg-slate-100 text-slate-600 flex items-center justify-center active:bg-slate-200">
+          ⚙️
+        </button>
       </div>
-      <div class="profiles" id="profileBar" aria-label="Personas en casa"></div>
+      <div class="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5" id="profileBar"></div>
     </header>
 
-    <main class="app-main">
-      <section class="nav-grid" id="navGrid" aria-label="Secciones"></section>
-      <section class="view" id="view" aria-live="polite"></section>
+    <main class="flex-1 px-4 pt-4 space-y-5">
+      <section class="grid grid-cols-2 gap-3" id="navCards">
+        <button onclick="switchTab('compras')" id="card-compras" class="tap-card text-left p-4 rounded-3xl bg-white border-2 border-transparent shadow-sm flex flex-col justify-between min-h-[118px]">
+          <div class="flex items-center justify-between w-full">
+            <div class="w-11 h-11 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center">🛒</div>
+            <span id="badge-compras" class="text-xs font-extrabold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700">0</span>
+          </div>
+          <div class="mt-3"><p class="font-extrabold text-base text-slate-900">Compras</p><p id="sub-compras" class="text-xs text-slate-500 font-medium">Todo al día</p></div>
+        </button>
+        <button onclick="switchTab('tareas')" id="card-tareas" class="tap-card text-left p-4 rounded-3xl bg-white border-2 border-transparent shadow-sm flex flex-col justify-between min-h-[118px]">
+          <div class="flex items-center justify-between w-full">
+            <div class="w-11 h-11 rounded-2xl bg-blue-100 text-blue-600 flex items-center justify-center">✅</div>
+            <span id="badge-tareas" class="text-xs font-extrabold px-2.5 py-1 rounded-full bg-blue-50 text-blue-700">0</span>
+          </div>
+          <div class="mt-3"><p class="font-extrabold text-base text-slate-900">Tareas</p><p id="sub-tareas" class="text-xs text-slate-500 font-medium">Sin pendientes</p></div>
+        </button>
+        <button onclick="switchTab('gastos')" id="card-gastos" class="tap-card text-left p-4 rounded-3xl bg-white border-2 border-transparent shadow-sm flex flex-col justify-between min-h-[118px]">
+          <div class="flex items-center justify-between w-full">
+            <div class="w-11 h-11 rounded-2xl bg-amber-100 text-amber-600 flex items-center justify-center">🧾</div>
+            <span id="badge-gastos" class="text-xs font-extrabold px-2.5 py-1 rounded-full bg-amber-50 text-amber-700">0 €</span>
+          </div>
+          <div class="mt-3"><p class="font-extrabold text-base text-slate-900">Facturas</p><p id="sub-gastos" class="text-xs text-slate-500 font-medium">Cuentas claras</p></div>
+        </button>
+        <button onclick="switchTab('actividad')" id="card-actividad" class="tap-card text-left p-4 rounded-3xl bg-white border-2 border-transparent shadow-sm flex flex-col justify-between min-h-[118px]">
+          <div class="flex items-center justify-between w-full">
+            <div class="w-11 h-11 rounded-2xl bg-purple-100 text-purple-600 flex items-center justify-center">🕐</div>
+            <span id="badge-actividad" class="text-xs font-extrabold px-2.5 py-1 rounded-full bg-purple-50 text-purple-700">0</span>
+          </div>
+          <div class="mt-3"><p class="font-extrabold text-base text-slate-900">Actividad</p><p class="text-xs text-slate-500 font-medium">Quién hizo qué</p></div>
+        </button>
+      </section>
+
+      <section id="viewContainer" class="space-y-4 pb-6"></section>
     </main>
 
-    <button type="button" class="fab" id="fab" aria-label="Crear" hidden>＋</button>
+    <div id="fabHost" class="fixed bottom-5 right-5 z-30">
+      <button onclick="openCreateModal()" class="pointer-events-auto w-14 h-14 rounded-2xl bg-slate-900 text-white shadow-xl flex items-center justify-center active:scale-95 transition">＋</button>
+    </div>
   </div>
 
-  <!-- ============ HOJA CREAR / EDITAR (nativa <dialog>) ============ -->
-  <dialog id="sheet" closedby="any" aria-labelledby="sheetTitle">
-    <div class="sheet-head">
-      <h2 id="sheetTitle">Detalle</h2>
-      <button type="button" class="icon-btn" id="sheetClose" aria-label="Cerrar">✕</button>
+  <!-- ============ HOJA CREAR / EDITAR ============ -->
+  <div id="modalOverlay" class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 hidden items-end justify-center">
+    <div class="bg-white w-full max-w-md rounded-t-3xl p-5 max-h-[90vh] overflow-y-auto animate-sheet shadow-2xl">
+      <div class="flex items-center justify-between pb-3 border-b border-slate-100">
+        <h2 id="modalTitle" class="text-lg font-extrabold text-slate-900">Añadir</h2>
+        <button onclick="closeModal()" class="w-9 h-9 rounded-full bg-slate-100 text-slate-600 font-bold">✕</button>
+      </div>
+      <div id="modalBody" class="pt-4 space-y-4"></div>
     </div>
-    <div class="sheet-body" id="sheetBody"></div>
-  </dialog>
+  </div>
 
-  <!-- ============ HOJA FAMILIA / AJUSTES (nativa <dialog>) ============ -->
-  <dialog id="settingsSheet" closedby="any" aria-labelledby="settingsSheetTitle">
-    <div class="sheet-head">
-      <h2 id="settingsSheetTitle">Familia y ajustes</h2>
-      <button type="button" class="icon-btn" id="settingsSheetClose" aria-label="Cerrar">✕</button>
+  <!-- ============ HOJA FAMILIA / AJUSTES ============ -->
+  <div id="settingsOverlay" class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-40 hidden items-end justify-center">
+    <div class="bg-white w-full max-w-md rounded-t-3xl p-5 max-h-[90vh] overflow-y-auto animate-sheet shadow-2xl">
+      <div class="flex items-center justify-between pb-3 border-b border-slate-100">
+        <h2 class="text-lg font-extrabold text-slate-900">Familia y ajustes</h2>
+        <button onclick="closeSettings()" class="w-9 h-9 rounded-full bg-slate-100 text-slate-600 font-bold">✕</button>
+      </div>
+      <div id="settingsBody" class="pt-4 space-y-4"></div>
     </div>
-    <div class="sheet-body" id="settingsBody"></div>
-  </dialog>
+  </div>
 
   <!-- ============ TUTORIAL / ONBOARDING ============ -->
-  <div id="tutorialOverlay" class="tutorial-overlay hidden">
-    <div class="tutorial-card">
+  <div id="tutorialOverlay" class="fixed inset-0 bg-slate-900/60 z-50 hidden items-center justify-center p-6">
+    <div class="w-full max-w-md bg-white rounded-3xl p-8 text-center shadow-2xl">
       <div id="tutorialSlide"></div>
-      <div class="tutorial-dots" id="tutorialDots"></div>
-      <div class="tutorial-nav">
-        <button id="tutorialPrev" class="tutorial-btn tutorial-btn-ghost" onclick="tutorialPrev()" hidden>←</button>
-        <button onclick="skipTutorial()" class="tutorial-btn tutorial-btn-ghost">Saltar</button>
-        <button id="tutorialNext" class="tutorial-btn tutorial-btn-primary" onclick="tutorialNext()">Siguiente</button>
+      <div id="tutorialDots" class="flex justify-center gap-1.5 mt-6"></div>
+      <div class="flex items-center justify-between mt-6">
+        <button id="tutorialPrev" onclick="tutorialPrev()" class="px-4 py-2.5 rounded-xl text-slate-500 font-bold hidden">←</button>
+        <button onclick="skipTutorial()" class="px-4 py-2.5 rounded-xl text-slate-400 font-bold text-sm">Saltar</button>
+        <button id="tutorialNext" onclick="tutorialNext()" class="px-6 py-2.5 rounded-xl bg-slate-900 text-white font-extrabold">Siguiente</button>
       </div>
     </div>
   </div>
 
-  <div class="toast-host" id="toastHost" aria-live="polite" aria-atomic="false"></div>
+  <div id="toastHost"></div>
 
   <script>
     // =========================================================
     // 1. UTILIDADES
     // =========================================================
-    const $ = (s, root = document) => root.querySelector(s)
-    const $$ = (s, root = document) => [...root.querySelectorAll(s)]
+    const $ = (s) => document.querySelector(s)
     const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
     const money = (n) => (Number(n) || 0).toFixed(2) + ' €'
     const money0 = (n) => Math.round(Number(n) || 0) + ' €'
@@ -525,14 +293,12 @@
     const CAT_LABEL = { casa: 'Casa', cocina: 'Cocina', bebe: 'Bebé', escuela: 'Escuela', salud: 'Salud', mascotas: 'Mascotas', compras: 'Compras', otros: 'Otros' }
     const SHOP_LABEL = { frutas: 'Frutas', verduras: 'Verduras', lacteos: 'Lácteos y huevos', panaderia: 'Panadería', carnes: 'Carnes y pescado', bebe: 'Bebé', limpieza: 'Limpieza', despensa: 'Despensa', otros: 'Otros' }
     const REC_LABEL = { none: 'Puntual', daily: 'Diaria', weekdays: 'L–V', weekly: 'Semanal', monthly: 'Mensual', custom: 'Cada X días' }
-    const WEEKDAYS = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado']
     const MEMBER_COLORS = ['#2563EB', '#E11D48', '#059669', '#D97706', '#7C3AED', '#0891B2', '#DB2777', '#4D7C0F']
-    const AVATAR_CHOICES = ['👨🏻', '👩🏻', '🧑🏻', '👦🏻', '👧🏻', '👴🏻', '👵🏻', '👶🏻', '🧔🏻', '👩🏽', '👨🏿', '🐶', '🐱', '🦊', '🐻', '🐼', '🦁', '🐸', '🦄', '🐧', '🐨', '🐯', '🐰', '🐹', '🌸', '🌻', '⭐', '⚽', '🎮', '🎧', '📚', '🍳', '🚗', '✈️']
 
     function toast(msg, tone) {
       const host = $('#toastHost')
       const el = document.createElement('div')
-      el.className = 'toast ' + (tone === 'error' ? 'is-error' : tone === 'ok' ? 'is-ok' : '')
+      el.className = 'toast ' + (tone === 'error' ? 'toast--error' : tone === 'ok' ? 'toast--ok' : '')
       el.textContent = msg
       host.appendChild(el)
       setTimeout(() => el.remove(), 3600)
@@ -551,8 +317,6 @@
     let shoppingDraft = []
     let completionTaskId = null
     let deferredInstallPrompt = null
-    let draft = null
-    let profileDraft = null
 
     async function api(path, { method = 'GET', body } = {}) {
       const headers = {}
@@ -611,7 +375,7 @@
     }
 
     function renderAuthMembers() {
-      $('#authMemberList').innerHTML = auth.members.map((m) => `
+      $('#authMembers').querySelector('#authMemberList').innerHTML = auth.members.map((m) => `
         <button onclick="pickMember('${m.id}')" class="tap-card flex items-center gap-3 w-full p-3 rounded-2xl bg-white border border-slate-200 text-left">
           ${avatar(m, 46)}
           <div>
@@ -627,9 +391,9 @@
     function renderAuthPin() {
       const m = auth.selected
       $('#authPinHead').innerHTML = `<div class="flex flex-col items-center gap-2">${avatar(m, 64)}<p class="font-extrabold text-slate-900 text-lg">${esc(m.name)}</p></div>`
-      $('#pinInput').textContent = ''
+      $('#pinInput').value = ''
       $('#pinPad').innerHTML = [['1','2','3'],['4','5','6'],['7','8','9'],['⌫','0','→']].map((row) =>
-        row.map((k) => `<button onclick="pinKey('${k}')" class="pin-key ${k === '→' ? 'enter' : ''}" aria-label="${k}">${k}</button>`).join('')
+        row.map((k) => `<button onclick="pinKey('${k}')" class="tap-card h-14 rounded-xl bg-slate-100 text-slate-800 text-lg font-extrabold ${k === '→' ? 'bg-slate-900 text-white' : ''}">${k}</button>`).join('')
       ).join('')
     }
 
@@ -637,7 +401,7 @@
       if (k === '⌫') { auth.pin = auth.pin.slice(0, -1) }
       else if (k === '→') { submitPin() }
       else if (auth.pin.length < 6) { auth.pin += k }
-      $('#pinInput').textContent = '•'.repeat(auth.pin.length)
+      $('#pinInput').value = '•'.repeat(auth.pin.length)
       if (auth.pin.length >= 4) submitPin()
     }
 
@@ -651,7 +415,7 @@
       } catch (e) {
         showErr('pinError', e.message)
         auth.pin = ''
-        $('#pinInput').textContent = ''
+        $('#pinInput').value = ''
       }
     }
 
@@ -695,6 +459,8 @@
       autoResume()
     }
 
+    // Reanuda el acceso recordando el código y el perfil: si hay código guardado
+    // (o en la URL ?casa=CODIGO), salta la pantalla de código y va directo al PIN.
     async function autoResume() {
       $('#app').classList.add('hidden')
       $('#authOverlay').classList.remove('hidden')
@@ -744,12 +510,15 @@
       renderHeader()
       renderBadges()
       renderView()
-      const settings = $('#settingsSheet')
-      if (settings && settings.open) renderSettings()
+      // Si la hoja de familia/ajustes está abierta, también se refresca en vivo.
+      const settings = $('#settingsOverlay')
+      if (settings && !settings.classList.contains('hidden')) renderSettings()
     }
 
     function renderHeader() {
       $('#houseName').textContent = DATA.household.name
+      // En la cabecera solo aparece la persona que tiene la sesión abierta.
+      // Para cambiar de perfil se usa Familia y ajustes.
       const meData = DATA.me
       $('#profileBar').innerHTML = `
         <button onclick="openSettings()" class="flex items-center gap-2.5 pl-1.5 pr-3.5 py-1.5 rounded-2xl bg-slate-900 text-white border-2 border-slate-900 shadow-sm">
@@ -763,6 +532,7 @@
     }
 
     function switchProfile(id) {
+      // Cambiar de perfil requiere PIN: volvemos a la pantalla de acceso con ese perfil.
       closeSettings()
       api('/auth/logout', { method: 'POST' }).catch(() => {})
       TOKEN = null
@@ -796,11 +566,11 @@
       $('#badge-tareas').textContent = pendTasks.length
       $('#sub-tareas').textContent = pendTasks.length ? `${pendTasks.length} pendientes` : 'Todo hecho'
 
-      const myPending = DATA.summary?.expensesPending || 0
+      const myPending = DATA.summary.expensesPending || 0
       $('#badge-gastos').textContent = money0(myPending)
       $('#sub-gastos').textContent = myPending > 0 ? `Tu pendiente: ${money(myPending)}` : 'Estás al día'
 
-      $('#badge-actividad').textContent = DATA.activity.length + (DATA.repeatCompletions?.length || 0)
+      $('#badge-actividad').textContent = DATA.activity.length
 
       ;['compras', 'tareas', 'gastos', 'actividad'].forEach((t) => {
         const el = document.getElementById('card-' + t)
@@ -810,21 +580,25 @@
       updateFab()
     }
 
+    // El botón flotante solo aparece donde aporta: tareas y facturas. En compras
+    // se añade desde la barra de la lista y en actividad no se crea nada.
     function updateFab() {
-      const host = document.getElementById('fab')
+      const host = document.getElementById('fabHost')
       if (!host) return
-      host.hidden = !(currentTab === 'tareas' || currentTab === 'gastos')
+      host.classList.toggle('hidden', !(currentTab === 'tareas' || currentTab === 'gastos'))
     }
 
     function switchTab(tab) {
       currentTab = tab
       renderBadges()
       renderView()
-      document.getElementById('view').scrollIntoView({ behavior: 'smooth', block: 'start' })
+      document.getElementById('viewContainer').scrollIntoView({ behavior: 'smooth', block: 'start' })
     }
 
     function renderView() {
-      const c = $('#view')
+      const c = $('#viewContainer')
+      // Conserva el foco y lo escrito si llega una actualización en tiempo real
+      // mientras alguien está escribiendo en la lista de compras.
       const active = document.activeElement
       const focusedId = active && c.contains(active) && active.id ? active.id : null
       const caret = focusedId ? active.selectionStart : null
@@ -861,21 +635,13 @@
       renderView()
     }
 
-    function availableSuggestions() {
-      const pendingNames = new Set(DATA.shopping.filter((i) => i.status === 'pending').map((i) => i.name.toLowerCase()))
-      return (DATA.shopSuggestions || []).filter((s) => !pendingNames.has(s.name.toLowerCase()) && !shoppingDraft.some((d) => d.toLowerCase() === s.name.toLowerCase()))
-    }
-    function frequentSuggestions() {
-      return availableSuggestions().slice(0, 6)
-    }
-
     function renderShopping() {
       const items = DATA.shopping
       const pending = filterByStore(items.filter((i) => i.status === 'pending'))
       const done = filterByStore(items.filter((i) => i.status === 'bought'))
-      const suggestions = frequentSuggestions()
+      const suggestions = availableSuggestions()
+      const frequent = frequentSuggestions()
       const stores = knownStores()
-
       const groups = []
       for (const item of pending) {
         const key = item.store || ''
@@ -883,210 +649,210 @@
         if (group) group.items.push(item)
         else groups.push({ store: key, items: [item] })
       }
-
-      const itemMarkup = (item) => `
-        <div class="item-row">
-          <button type="button" class="item-main" data-action="toggle-item" data-id="${item.id}" aria-label="Marcar ${esc(item.name)} como comprado">
-            <span class="check" aria-hidden="true"></span>
-            <span class="item-copy">
-              <span class="item-name">${esc(item.name)}</span>
-              <span class="item-meta">
-                ${item.quantity ? `<span class="meta-text">${esc(item.quantity)}</span>` : ''}
-                ${item.category !== 'otros' ? `<span class="meta-text">${esc(SHOP_LABEL[item.category] || item.category)}</span>` : ''}
-                ${item.store ? `<span class="tag tag--store">🏬 ${esc(item.store)}</span>` : ''}
-                ${item.priority ? '<span class="tag tag--urgent">Urgente</span>' : ''}
-              </span>
-            </span>
-          </button>
-          <button type="button" class="item-remove" data-action="remove-item" data-id="${item.id}" aria-label="Eliminar ${esc(item.name)}">×</button>
-        </div>
-      `
-
-      const boughtMarkup = (item) => `
-        <button type="button" class="bought-row" data-action="undo-item" data-id="${item.id}" aria-label="Deshacer compra de ${esc(item.name)}">
-          <span class="bought-check" aria-hidden="true">✓</span>
-          <span>
-            <span class="bought-name">${esc(item.name)}</span>
-            <span class="bought-meta">Comprado por ${esc(memberById(item.boughtBy)?.name || 'alguien')} · ${relTime(item.boughtAt)}</span>
-          </span>
-        </button>
-      `
-
       return `
-        <section class="panel" aria-labelledby="shoppingTitle">
-          <div class="panel-head">
-            <h2 class="panel-title" id="shoppingTitle">Lista de Compras</h2>
-            <select class="store-filter" id="storeFilter" aria-label="Filtrar por tienda" onchange="setStoreFilter(this.value)">
+        <div class="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="font-extrabold text-slate-900 text-base shrink-0">Lista de Compras</h2>
+            <select onchange="setStoreFilter(this.value)" class="min-w-0 max-w-[58%] bg-slate-100 rounded-xl px-2.5 py-1.5 text-xs font-bold text-slate-600">
               <option value="all" ${storeFilter === 'all' ? 'selected' : ''}>🏬 Todas las tiendas</option>
               ${stores.map((s) => `<option value="${esc(s)}" ${storeFilter === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}
               <option value="__none" ${storeFilter === '__none' ? 'selected' : ''}>Sin tienda</option>
             </select>
           </div>
-
-          <form class="quick-form" id="quickAddForm" autocomplete="off">
-            <input class="quick-input" id="quickShopInput" name="product" type="text" list="shopSuggestions" placeholder="Escribe un producto y pulsa Enter…" aria-label="Añadir producto">
-            <button class="btn-primary" type="submit">Añadir</button>
+          <form onsubmit="addDraftProduct(event)" class="flex gap-2">
+            <input id="quickShopInput" type="text" list="shopSuggestionsList" autocomplete="off" placeholder="Escribe un producto y pulsa Enter…" class="flex-1 min-w-0 bg-slate-100 rounded-2xl px-3.5 py-2.5 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+            <button type="submit" class="px-4 py-2.5 rounded-2xl bg-emerald-600 text-white font-bold text-sm active:scale-95">Añadir</button>
           </form>
-          <datalist id="shopSuggestions">
-            ${availableSuggestions().map((s) => `<option value="${esc(s.name)}"></option>`).join('')}
+          <p class="text-[11px] text-slate-400 -mt-1">Cada producto se suma a la lista de abajo. Al terminar, revísalos y completa tienda y categoría.</p>
+          <datalist id="shopSuggestionsList">
+            ${suggestions.map((s) => `<option value="${esc(s.name)}"></option>`).join('')}
           </datalist>
-          <p class="hint">Cada Enter suma un producto al borrador. Al terminar, revisa tienda y categoría.</p>
-
-          ${suggestions.length ? `
-            <div class="suggestions">
-              <span class="suggestion-label">Sugerencias:</span>
-              ${suggestions.map((s) => `<button type="button" class="suggestion" data-action="add-suggestion" data-name="${esc(s.name)}">+ ${esc(s.name)}</button>`).join('')}
+          ${frequent.length ? `
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="text-[11px] font-bold text-slate-400">Sugerencias:</span>
+              ${frequent.map((s, i) => `<button onclick="addSuggested(${i})" class="text-[11px] font-bold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-100 active:scale-95">+ ${esc(s.name)}</button>`).join('')}
             </div>
           ` : ''}
-
           ${shoppingDraft.length ? `
-            <div class="draft-box">
-              <div class="draft-head">
-                <p class="draft-title">Por añadir (${shoppingDraft.length})</p>
-                <button type="button" class="link-btn" data-action="clear-draft">Vaciar</button>
+            <div class="p-3 rounded-2xl bg-emerald-50 border border-emerald-100 space-y-2">
+              <div class="flex items-center justify-between">
+                <p class="text-xs font-extrabold text-emerald-800">Por añadir (${shoppingDraft.length})</p>
+                <button onclick="clearShoppingDraft()" class="text-[11px] font-bold text-emerald-700">Vaciar</button>
               </div>
-              <div class="chips">
-                ${shoppingDraft.map((name, index) => `<span class="chip">${esc(name)}<button type="button" class="chip-remove" data-action="remove-draft" data-index="${index}" aria-label="Quitar ${esc(name)}">×</button></span>`).join('')}
+              <div class="flex flex-wrap gap-1.5">
+                ${shoppingDraft.map((name, i) => `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white border border-emerald-200 text-xs font-bold text-emerald-800">${esc(name)}<button onclick="removeDraftProduct(${i})" class="text-emerald-500 font-black px-0.5">×</button></span>`).join('')}
               </div>
-              <button type="button" class="btn-review" data-action="open-review">Revisar y añadir ${shoppingDraft.length} producto(s)</button>
+              <button onclick="openShoppingReview()" class="w-full py-2.5 rounded-xl bg-emerald-600 text-white font-extrabold text-sm active:scale-[0.99]">Revisar y añadir ${shoppingDraft.length} producto(s)</button>
             </div>
           ` : ''}
-
-          <div>
-            ${pending.length === 0 ? '<p class="empty">No falta nada por comprar 🎉</p>' : ''}
+          <div class="space-y-3 pt-1">
+            ${pending.length === 0 ? '<p class="text-sm text-slate-400 text-center py-4">No falta nada por comprar 🎉</p>' : ''}
             ${groups.map((group) => `
-              <div class="store-group">
-                ${storeFilter === 'all' ? `
-                  <div class="store-head">
-                    <span class="store-name">🏬 ${esc(storeLabel(group.store))}</span>
-                    <span class="store-line"></span>
+              <div class="space-y-2">
+                ${storeFilter === 'all' ? `<div class="flex items-center gap-2 pt-1"><span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">🏬 ${esc(storeLabel(group.store))}</span><span class="h-px flex-1 bg-slate-100"></span></div>` : ''}
+                ${group.items.map((i) => `
+                  <div onclick="toggleShopping('${i.id}')" class="tap-card flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 border border-slate-200/70 cursor-pointer">
+                    <div class="flex items-center gap-3 min-w-0">
+                      <div class="w-6 h-6 rounded-full border-2 border-emerald-500 flex items-center justify-center shrink-0"></div>
+                      <div class="min-w-0">
+                        <p class="font-bold text-sm text-slate-900 truncate">${esc(i.name)}</p>
+                        <div class="flex flex-wrap items-center gap-1.5 mt-0.5">
+                          ${i.quantity ? `<span class="text-xs text-slate-500">${esc(i.quantity)}</span>` : ''}
+                          ${i.category !== 'otros' ? `<span class="text-xs text-slate-400">${esc(SHOP_LABEL[i.category] || i.category)}</span>` : ''}
+                          ${i.store ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-600">🏬 ${esc(i.store)}</span>` : ''}
+                          ${i.priority ? '<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-700">Urgente</span>' : ''}
+                        </div>
+                      </div>
+                    </div>
+                    <button onclick="event.stopPropagation(); removeShopping('${i.id}')" class="text-slate-300 hover:text-rose-500 px-2 text-lg shrink-0">×</button>
                   </div>
-                ` : ''}
-                ${group.items.map(itemMarkup).join('')}
+                `).join('')}
               </div>
             `).join('')}
           </div>
-
-          ${done.length ? `
-            <div class="bought-box">
-              <p class="section-label">Comprado recientemente</p>
-              ${done.map(boughtMarkup).join('')}
+          ${done.length > 0 ? `
+            <div class="pt-3 border-t border-slate-100 space-y-2">
+              <p class="text-xs font-bold uppercase tracking-wider text-slate-400">Comprado recientemente</p>
+              ${done.map((i) => `
+                <div onclick="undoShopping('${i.id}')" class="flex items-center justify-between p-3 rounded-2xl bg-emerald-50/50 border border-emerald-100 cursor-pointer">
+                  <div class="flex items-center gap-3 min-w-0">
+                    <div class="w-6 h-6 rounded-full bg-emerald-500 text-white flex items-center justify-center text-xs font-bold shrink-0">✓</div>
+                    <div class="min-w-0">
+                      <p class="font-semibold text-sm text-slate-500 line-through truncate">${esc(i.name)}</p>
+                      <p class="text-[11px] font-bold text-emerald-700">Comprado por ${esc(memberById(i.boughtBy)?.name || 'alguien')} · ${relTime(i.boughtAt)}</p>
+                    </div>
+                  </div>
+                </div>
+              `).join('')}
             </div>
           ` : ''}
-        </section>
+        </div>
       `
+    }
+
+    function availableSuggestions() {
+      const pendingNames = new Set(DATA.shopping.filter((i) => i.status === 'pending').map((i) => i.name.toLowerCase()))
+      return (DATA.shopSuggestions || []).filter((s) => !pendingNames.has(s.name.toLowerCase()))
+    }
+    function frequentSuggestions() {
+      return availableSuggestions().slice(0, 8)
+    }
+
+    // Cada producto se acumula como «chip» antes de guardarse, para poder
+    // revisar tienda y categoría de todos a la vez en una sola hoja.
+    function addDraftProduct(e) {
+      e.preventDefault()
+      const input = $('#quickShopInput')
+      const name = input.value.trim()
+      if (!name) return
+      const key = name.toLowerCase()
+      const pending = new Set(DATA.shopping.filter((i) => i.status === 'pending').map((i) => i.name.toLowerCase()))
+      if (pending.has(key) || shoppingDraft.some((n) => n.toLowerCase() === key)) {
+        input.value = ''
+        renderView()
+        return toast('Ese producto ya está en la lista.', 'error')
+      }
+      shoppingDraft.push(name)
+      input.value = ''
+      renderView()
+      const field = $('#quickShopInput')
+      if (field) field.focus()
+    }
+
+    function removeDraftProduct(index) {
+      shoppingDraft.splice(index, 1)
+      renderView()
+    }
+
+    function clearShoppingDraft() {
+      shoppingDraft = []
+      renderView()
+    }
+
+    function addSuggested(index) {
+      const s = frequentSuggestions()[index]
+      if (!s) return
+      const pending = new Set(DATA.shopping.filter((i) => i.status === 'pending').map((i) => i.name.toLowerCase()))
+      if (pending.has(s.name.toLowerCase()) || shoppingDraft.some((n) => n.toLowerCase() === s.name.toLowerCase())) {
+        return toast('Ese producto ya está en la lista.', 'error')
+      }
+      shoppingDraft.push(s.name)
+      renderView()
     }
 
     function suggestionFor(name) {
       return (DATA.shopSuggestions || []).find((s) => s.name.toLowerCase() === String(name).toLowerCase()) || null
     }
 
-    function groupByStore(list) {
-      const groups = new Map()
-      for (const item of list) {
-        const key = item.store || ''
-        if (!groups.has(key)) groups.set(key, [])
-        groups.get(key).push(item)
-      }
-      return [...groups.entries()].sort(([a], [b]) => {
-        if (!a) return 1
-        if (!b) return -1
-        return a.localeCompare(b, 'es')
-      })
-    }
-
-    function addDraft(name) {
-      const clean = String(name || '').trim().replace(/\s+/g, ' ')
-      if (!clean) return
-      const key = clean.toLowerCase()
-      const pending = new Set(DATA.shopping.filter((i) => i.status === 'pending').map((i) => i.name.toLowerCase()))
-      if (pending.has(key) || shoppingDraft.some((n) => n.toLowerCase() === key)) {
-        toast('Ese producto ya está en la lista.', 'error')
-        return
-      }
-      shoppingDraft.push(clean)
-      saveState()
-      render()
-      requestAnimationFrame(() => $('#quickShopInput')?.focus())
-    }
-
-    function openReview() {
-      if (!shoppingDraft.length) {
-        toast('Añade al menos un producto.', 'error')
-        return
-      }
+    function openShoppingReview() {
+      if (!shoppingDraft.length) return
       const stores = knownStores()
-      openSheet('Revisar compra', `
-        <form id="reviewForm">
-          <p class="hint" style="margin-bottom:0.7rem;">Completa lo que falte. Puedes dejarlo en blanco y cambiarlo más tarde.</p>
-          ${shoppingDraft.map((name, index) => {
-            const suggestion = suggestionFor(name) || {}
-            return `
-              <div class="review-item" data-review-item data-index="${index}">
-                <div class="review-head">
-                  <p class="review-name">${esc(name)}</p>
-                  <button type="button" class="item-remove" data-action="review-remove" data-index="${index}" aria-label="Quitar ${esc(name)}">×</button>
-                </div>
-                <div class="review-grid">
-                  <label class="review-label">Cantidad
-                    <input type="text" data-field="quantity" value="${esc(suggestion.quantity || '')}" placeholder="Ej. 2 L">
+      $('#modalBody').innerHTML = `
+        <div class="space-y-3">
+          <p class="text-xs text-slate-500">Completa lo que falte. Puedes dejarlo en blanco y cambiarlo más tarde.</p>
+          <div class="space-y-2.5">
+            ${shoppingDraft.map((name, i) => {
+              const s = suggestionFor(name) || {}
+              return `
+                <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200/70 space-y-2">
+                  <div class="flex items-center justify-between gap-2">
+                    <p class="font-extrabold text-sm text-slate-900 min-w-0 truncate">${esc(name)}</p>
+                    <button type="button" onclick="removeShoppingReviewItem(${i})" class="text-slate-400 text-lg shrink-0">×</button>
+                  </div>
+                  <div class="grid grid-cols-2 gap-2">
+                    <label class="block text-[11px] font-bold text-slate-500">Cantidad
+                      <input id="reviewQty-${i}" type="text" value="${esc(s.quantity || '')}" placeholder="Ej. 2 L" class="mt-0.5 w-full bg-white border border-slate-200 rounded-xl px-2.5 py-2 text-xs font-semibold" />
+                    </label>
+                    <label class="block text-[11px] font-bold text-slate-500">Categoría
+                      <select id="reviewCat-${i}" class="mt-0.5 w-full bg-white border border-slate-200 rounded-xl px-2 py-2 text-xs font-semibold">
+                        ${Object.entries(SHOP_LABEL).map(([k, v]) => `<option value="${k}" ${(s.category || 'otros') === k ? 'selected' : ''}>${v}</option>`).join('')}
+                      </select>
+                    </label>
+                  </div>
+                  <label class="block text-[11px] font-bold text-slate-500">Tienda
+                    <input id="reviewStore-${i}" type="text" list="reviewStores" value="${esc(s.store || '')}" placeholder="Ej. Mercadona, Día, Aldi…" class="mt-0.5 w-full bg-white border border-slate-200 rounded-xl px-2.5 py-2 text-xs font-semibold" />
                   </label>
-                  <label class="review-label">Categoría
-                    <select data-field="category">
-                      ${Object.entries(SHOP_LABEL).map(([key, label]) => `<option value="${key}" ${(suggestion.category || 'otros') === key ? 'selected' : ''}>${label}</option>`).join('')}
-                    </select>
-                  </label>
                 </div>
-                <label class="review-label">Tienda
-                  <input type="text" data-field="store" list="reviewStores" value="${esc(suggestion.store || '')}" placeholder="Ej. Mercadona, Día, Aldi…">
-                </label>
-              </div>
-            `
-          }).join('')}
-          <datalist id="reviewStores">${stores.map((s) => `<option value="${esc(s)}"></option>`).join('')}</datalist>
-          <div class="form-actions">
-            <button type="submit" class="btn-dark">Añadir ${shoppingDraft.length} producto(s) a la lista</button>
+              `
+            }).join('')}
           </div>
-        </form>
-      `)
+          <datalist id="reviewStores">${stores.map((s) => `<option value="${esc(s)}"></option>`).join('')}</datalist>
+          <button onclick="submitShoppingReview()" class="w-full py-3.5 rounded-2xl bg-emerald-600 text-white font-extrabold text-sm active:scale-[0.98]">Añadir ${shoppingDraft.length} producto(s) a la lista</button>
+        </div>
+      `
+      openModal('Revisar compra')
     }
 
-    function saveReview() {
-      const rows = $$('[data-review-item]', $('#sheetBody'))
-      const items = []
-      for (const row of rows) {
-        const index = Number(row.dataset.index)
-        const name = shoppingDraft[index]
-        if (!name) continue
-        items.push({
-          name,
-          quantity: row.querySelector('[data-field="quantity"]')?.value.trim() || '',
-          category: row.querySelector('[data-field="category"]')?.value || 'otros',
-          store: row.querySelector('[data-field="store"]')?.value.trim() || '',
-        })
-      }
-      if (!items.length) {
-        toast('No hay productos que añadir.', 'error')
-        return
-      }
-      api('/shopping/bulk', { method: 'POST', body: { items } })
-        .then((result) => {
-          shoppingDraft = []
-          saveState()
-          closeSheet()
-          loadData()
-          toast(`Añadidos ${result.count} producto(s)${result.skipped ? ` (${result.skipped} ya estaban)` : ''}.`, 'ok')
-        })
-        .catch((err) => toast(err.message, 'error'))
+    function removeShoppingReviewItem(index) {
+      shoppingDraft.splice(index, 1)
+      if (!shoppingDraft.length) { closeModal(); renderView(); return }
+      openShoppingReview()
     }
 
-    async function toggleItem(id) {
+    async function submitShoppingReview() {
+      const items = shoppingDraft.map((name, i) => ({
+        name,
+        quantity: ($('#reviewQty-' + i)?.value || '').trim(),
+        category: $('#reviewCat-' + i)?.value || 'otros',
+        store: ($('#reviewStore-' + i)?.value || '').trim(),
+      }))
+      if (!items.length) return
+      try {
+        const result = await api('/shopping/bulk', { method: 'POST', body: { items } })
+        shoppingDraft = []
+        closeModal()
+        await loadData()
+        toast(`Añadidos ${result.count} producto(s)${result.skipped ? ` (${result.skipped} ya estaban)` : ''}.`, 'ok')
+      } catch (err) { toast(err.message, 'error') }
+    }
+
+    async function toggleShopping(id) {
       try { await api('/shopping/' + id + '/buy', { method: 'POST' }); await loadData() } catch (err) { toast(err.message, 'error') }
     }
-    async function undoItem(id) {
+    async function undoShopping(id) {
       try { await api('/shopping/' + id + '/undo', { method: 'POST' }); await loadData() } catch (err) { toast(err.message, 'error') }
     }
-    async function removeItem(id) {
+    async function removeShopping(id) {
       try { await api('/shopping/' + id, { method: 'DELETE' }); await loadData() } catch (err) { toast(err.message, 'error') }
     }
 
@@ -1105,446 +871,740 @@
       return new Date(value + 'T12:00:00').toLocaleDateString('es-ES', { day: 'numeric', month: 'short' })
     }
 
-    function taskBadges(task) {
-      const badges = []
-      if (task.multiPerDay) badges.push(`<span class="tag tag--repeat">🔁 Repetible · hoy ${task.completionsToday || 0}</span>`)
-      badges.push(`<span class="tag ${task.recurrence === 'none' ? 'tag--plain' : 'tag--periodic'}">${task.recurrence === 'none' ? '📌 Eventual' : `🔄 ${REC_LABEL[task.recurrence] || task.recurrence}`}</span>`)
-      badges.push(`<span class="tag tag--plain">${esc(CAT_LABEL[task.category] || task.category)}</span>`)
-      if (task.assignedTo) badges.push(`<span class="tag tag--plain">👤 ${esc(memberById(task.assignedTo)?.name || 'Asignada')}${task.assignedTo === DATA.me.id ? ' (tú)' : ''}</span>`)
-      if (task.allowNotes) badges.push('<span class="tag tag--note">📝 Con anotación</span>')
-      if (!task.isDone && !task.multiPerDay && task.dueDate) badges.push(`<span class="tag ${task.dueDate < (DATA?.today || '') ? 'tag--private' : 'tag--plain'}">📅 ${esc(shortDate(task.dueDate))}</span>`)
-      if (task.visibility === 'selected') badges.push('<span class="tag tag--private">🔒 Privada</span>')
-      if (task.isDone && task.completedBy) badges.push(`<span class="meta-text">${esc(memberById(task.completedBy)?.name || 'Alguien')} · ${relTime(task.completedAt)}</span>`)
-      return badges.join('')
-    }
-
-    function taskMarkup(task) {
+    function renderTasks() {
+      const tasks = DATA.tasks
+      const pending = tasks.filter((t) => !t.isDone)
+      const completed = tasks.filter((t) => t.isDone)
       return `
-        <div class="task-row">
-          <button type="button" class="task-main" data-action="task-tap" data-id="${task.id}" aria-label="${task.isDone ? 'Reabrir' : 'Completar'} ${esc(task.title)}">
-            <span class="task-check ${task.isDone ? 'is-done' : ''}" aria-hidden="true">${task.isDone ? '✓' : ''}</span>
-            <span class="task-copy">
-              <span class="task-name ${task.isDone ? 'is-done' : ''}">${esc(task.title)}</span>
-              ${task.lastNote ? `<span class="task-last-note">📝 ${esc(task.lastNote)}</span>` : ''}
-              <span class="task-meta">${taskBadges(task)}</span>
-            </span>
-          </button>
-          <button type="button" class="task-edit" data-action="edit-task" data-id="${task.id}" aria-label="Editar ${esc(task.title)}">✎</button>
+        <div class="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-3">
+          <div class="flex items-center justify-between">
+            <h2 class="font-extrabold text-slate-900 text-base">Tareas del Hogar</h2>
+            <span class="text-[11px] font-semibold text-slate-400">Toca para completar</span>
+          </div>
+          <div class="space-y-2.5">
+            ${pending.length === 0 ? '<p class="text-sm text-slate-400 text-center py-4">No hay tareas pendientes 👏</p>' : ''}
+            ${pending.map((t) => taskRow(t)).join('')}
+          </div>
+          ${completed.length > 0 ? `
+            <div class="pt-3 border-t border-slate-100 space-y-2">
+              <p class="text-xs font-bold uppercase tracking-wider text-slate-400">Realizadas</p>
+              ${completed.map((t) => taskRow(t)).join('')}
+            </div>
+          ` : ''}
         </div>
       `
     }
 
-    function renderTasks() {
-      const pending = DATA.tasks.filter((task) => !task.isDone)
-      const completed = DATA.tasks.filter((task) => task.isDone)
+    function taskRow(t) {
+      const periodic = t.recurrence !== 'none'
+      const who = memberById(t.completedBy)
+      const repeat = Boolean(t.multiPerDay)
+      const count = Number(t.completionsToday) || 0
       return `
-        <section class="panel" aria-labelledby="tasksTitle">
-          <div class="panel-head">
-            <h2 class="panel-title" id="tasksTitle">Tareas del Hogar</h2>
-            <span class="panel-hint">Toca para completar</span>
+        <div onclick="handleTaskTap('${t.id}')"
+          class="${t.isDone ? 'flex items-center justify-between p-3 rounded-2xl bg-blue-50/50 border border-blue-100' : 'tap-card flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 border border-slate-200/70 cursor-pointer'}">
+          <div class="flex items-center gap-3 ${t.isDone ? 'cursor-pointer flex-1' : ''} min-w-0">
+            <div class="w-6 h-6 ${t.isDone ? 'rounded-lg bg-blue-600 text-white' : 'rounded-lg border-2 border-blue-500'} flex items-center justify-center text-xs font-bold shrink-0">${t.isDone ? '✓' : ''}</div>
+            <div class="min-w-0">
+              <p class="${t.isDone ? 'font-semibold text-sm text-slate-600' : 'font-bold text-sm text-slate-900'} ${t.isDone && !periodic ? 'line-through' : ''}">${esc(t.title)}</p>
+              ${t.lastNote ? `<p class="text-[11px] font-semibold text-slate-500 mt-0.5 truncate">📝 ${esc(t.lastNote)}</p>` : ''}
+              <div class="flex flex-wrap items-center gap-1.5 mt-1">
+                ${repeat ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">🔁 Repetible · hoy ${count}</span>` : ''}
+                <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${periodic ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-200 text-slate-700'}">${periodic ? '🔄 ' + (REC_LABEL[t.recurrence] || t.recurrence) + (t.recurrence === 'weekly' && Number.isInteger(t.weekday) && t.weekday >= 0 ? ' · ' + WEEKDAYS[t.weekday] : '') : '📌 Eventual'}</span>
+                <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-500">${esc(CAT_LABEL[t.category] || t.category)}</span>
+                ${t.assignedTo ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-100 text-blue-700">👤 ${esc((memberById(t.assignedTo) || {}).name || 'Asignada')}${t.assignedTo === DATA.me.id ? ' (tú)' : ''}</span>` : ''}
+                ${t.allowNotes ? '<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-700">📝 Con anotación</span>' : ''}
+                ${!t.isDone && !repeat && t.dueDate ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${t.state === 'overdue' ? 'bg-rose-100 text-rose-700' : 'bg-slate-100 text-slate-600'}">📅 ${esc(shortDate(t.dueDate))}</span>` : ''}
+                ${t.visibility === 'selected' ? '<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">🔒 Privada</span>' : ''}
+                ${t.isDone && who ? `<span class="text-[11px] font-bold text-blue-700">${esc(who.name)} · ${relTime(t.completedAt)}</span>` : ''}
+              </div>
+            </div>
           </div>
-          ${pending.length === 0 ? '<p class="empty">No hay tareas pendientes 👏</p>' : pending.map(taskMarkup).join('')}
-          ${completed.length ? `
-            <p class="section-label">Realizadas</p>
-            ${completed.map(taskMarkup).join('')}
-          ` : ''}
-        </section>
+          <button onclick="event.stopPropagation(); openEditTask('${t.id}')" class="text-slate-300 hover:text-slate-600 px-2 text-lg">✎</button>
+        </div>
       `
     }
 
-    function completeTask(id, note = '') {
-      api('/tasks/' + id + '/complete', { method: 'POST', body: { note: note || '' } })
-        .then(() => loadData())
-        .catch((err) => toast(err.message, 'error'))
+    function handleTaskTap(id) {
+      const t = DATA.tasks.find((x) => x.id === id)
+      if (!t) return
+      if (t.isDone) return undoTask(id)
+      if (t.allowNotes) return openCompletionModal(id)
+      return completeTaskNow(id, '')
     }
 
-    async function undoTask(id) {
-      try { await api('/tasks/' + id + '/undo', { method: 'POST' }); await loadData() } catch (err) { toast(err.message, 'error') }
+    async function completeTaskNow(id, note) {
+      try {
+        await api('/tasks/' + id + '/complete', { method: 'POST', body: { note: note || '' } })
+        await loadData()
+      } catch (err) { toast(err.message, 'error') }
     }
 
-    function openCompletion(task) {
-      const isBaby = /pañal|bebé|bebe|diaper/i.test(task.title)
-      openSheet('Anotación', `
-        <form id="completionForm">
-          <p class="hint" style="margin-bottom: 0.65rem;">¿Quieres anotar algo de «${esc(task.title)}»?</p>
+    function openCompletionModal(id) {
+      const t = DATA.tasks.find((x) => x.id === id)
+      if (!t) return
+      completionTaskId = id
+      const isBaby = /pañal|bebé|bebe|diaper/i.test(t.title)
+      $('#modalBody').innerHTML = `
+        <div class="space-y-3">
+          <p class="text-sm font-semibold text-slate-700">¿Quieres anotar algo de «${esc(t.title)}»?</p>
           ${isBaby ? `
-            <div class="note-quick">
-              ${['Mojado', 'Sucio', 'Ambos'].map((label) => `<button type="button" data-action="quick-note" data-note="${label}">${label}</button>`).join('')}
+            <div class="flex flex-wrap gap-2">
+              ${['Mojado', 'Sucio', 'Ambos'].map((label) => `<button type="button" onclick="setCompletionNote('${label}')" class="px-3 py-2 rounded-xl bg-purple-50 text-purple-700 border border-purple-200 text-xs font-extrabold active:scale-95">${label}</button>`).join('')}
             </div>
           ` : ''}
-          <label class="field">
-            <span>Nota</span>
-            <textarea id="completionNote" name="note" rows="2" placeholder="Ej. mojado, sucio, observaciones…"></textarea>
-          </label>
-          <input type="hidden" id="completionTaskId" value="${task.id}">
-          <div class="form-actions">
-            <button type="submit" class="btn-dark">Guardar y completar</button>
-            <button type="button" class="btn-ghost" data-action="complete-no-note" data-id="${task.id}">Completar sin nota</button>
-          </div>
-        </form>
-      `)
+          <textarea id="completionNote" rows="2" placeholder="Ej. mojado, sucio, observaciones…" class="w-full bg-slate-100 rounded-2xl px-3.5 py-3 text-sm font-medium"></textarea>
+          <button onclick="submitCompletion(false)" class="w-full py-3.5 rounded-2xl bg-slate-900 text-white font-extrabold text-sm active:scale-[0.98]">Guardar y completar</button>
+          <button onclick="submitCompletion(true)" class="w-full py-2.5 text-slate-500 font-bold text-sm">Completar sin nota</button>
+        </div>
+      `
+      openModal('Anotación')
     }
 
-    function openTaskForm(taskId = null) {
-      const task = taskId ? DATA.tasks.find((entry) => entry.id === taskId) : null
-      openSheet(task ? 'Editar Tarea' : 'Nueva Tarea', `
-        <form id="taskForm">
-          <label class="field">
-            <span>Descripción</span>
-            <input type="text" name="title" value="${esc(task?.title || '')}" placeholder="Ej. Limpiar cocina / Bañar al bebé" required>
-          </label>
-          <div class="field-row">
-            <label class="field">
-              <span>Categoría</span>
-              <select name="category">
-                ${Object.entries(CAT_LABEL).map(([key, label]) => `<option value="${key}" ${(task?.category || 'casa') === key ? 'selected' : ''}>${label}</option>`).join('')}
-              </select>
-            </label>
-            <label class="field">
-              <span>Frecuencia</span>
-              <select name="recurrence">
-                ${Object.entries(REC_LABEL).map(([key, label]) => `<option value="${key}" ${(task?.recurrence || 'none') === key ? 'selected' : ''}>${label}</option>`).join('')}
-              </select>
-            </label>
-          </div>
-          <label class="field">
-            <span>Asignar a</span>
-            <select name="assignedTo">
-              <option value="">👨‍👩‍👦 Toda la casa (sin asignar)</option>
-              ${DATA.members.map((member) => `<option value="${member.id}" ${task?.assignedTo === member.id ? 'selected' : ''}>${esc(member.name)}${member.id === DATA.me.id ? ' (tú)' : ''}</option>`).join('')}
-            </select>
-          </label>
-          <label class="switch-row">
-            <input type="checkbox" name="allowNotes" ${task?.allowNotes ? 'checked' : ''}>
-            <span><strong>📝 Activar anotaciones al completar</strong><small>Podrás escribir una nota que quedará en Actividad.</small></span>
-          </label>
-          <label class="switch-row">
-            <input type="checkbox" name="multiPerDay" ${task?.multiPerDay ? 'checked' : ''}>
-            <span><strong>🔁 Se repite varias veces al día</strong><small>No desaparece al completarla: lleva la cuenta de hoy.</small></span>
-          </label>
-          <input type="hidden" name="taskId" value="${task?.id || ''}">
-          <div class="form-actions">
-            <button type="submit" class="btn-dark">${task ? 'Guardar cambios' : 'Crear tarea'}</button>
-          </div>
-        </form>
-      `)
+    function setCompletionNote(text) {
+      const field = $('#completionNote')
+      if (field) field.value = text
     }
 
-    function saveTask(form) {
-      const data = new FormData(form)
-      const title = String(data.get('title') || '').trim()
-      if (!title) { toast('Escribe la tarea.', 'error'); return }
-      const taskId = String(data.get('taskId') || '')
-      const existing = taskId ? DATA.tasks.find((task) => task.id === taskId) : null
-      const values = {
-        title,
-        category: String(data.get('category') || 'casa'),
-        recurrence: String(data.get('recurrence') || 'none'),
-        assignedTo: String(data.get('assignedTo') || ''),
-        allowNotes: data.get('allowNotes') === 'on',
-        multiPerDay: data.get('multiPerDay') === 'on',
-      }
-      if (existing) {
-        Object.assign(existing, values)
-      } else {
-        DATA.tasks.unshift({
-          id: 't_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2),
-          ...values,
-          completionsToday: 0,
-          lastNote: '',
-          visibility: 'all',
-          dueDate: DATA.today,
-          isDone: false,
-          completedBy: null,
-          completedAt: null,
-        })
-      }
-      api(existing ? '/tasks/' + existing.id : '/tasks', { method: existing ? 'PATCH' : 'POST', body: existing ? values : { ...values, visibility: 'all', dueDate: DATA.today, weekday: -1, intervalDays: 1, memberIds: [] } })
-        .then(() => { closeSheet(); loadData(); toast(existing ? 'Tarea actualizada.' : 'Tarea creada.', 'ok') })
-        .catch((err) => toast(err.message, 'error'))
+    async function submitCompletion(skip) {
+      const id = completionTaskId
+      if (!id) return
+      const note = skip ? '' : ($('#completionNote')?.value || '').trim()
+      completionTaskId = null
+      closeModal()
+      await completeTaskNow(id, note)
+    }
+
+    async function toggleTask(id) {
+      try { await api('/tasks/' + id + '/complete', { method: 'POST' }); await loadData() } catch (err) { toast(err.message, 'error') }
+    }
+    async function undoTask(id) {
+      try { await api('/tasks/' + id + '/undo', { method: 'POST' }); await loadData() } catch (err) { toast(err.message, 'error') }
     }
 
     // =========================================================
     // 7. VISTA GASTOS
     // =========================================================
-    function euroFor(expense, split) {
-      return expense.splitMode === 'percent' ? (expense.total * split.value) / 100 : split.value
-    }
-
-    function expenseMarkup(expense) {
-      const allPaid = expense.splits.every((split) => split.paid)
-      return `
-        <article class="expense-card">
-          <div class="expense-head">
-            <div>
-              <div class="expense-meta">
-                <span class="tag ${expense.recurring ? 'tag--urgent' : 'tag--plain'}">${expense.recurring ? '🔄 Recurrente' : '📌 Eventual'}</span>
-                <span class="tag tag--plain">${expense.splitMode === 'percent' ? 'Por %' : 'Importe fijo'}</span>
-                ${allPaid ? '<span class="tag tag--repeat">✓ Todo pagado</span>' : ''}
-              </div>
-              <h3 class="expense-title">${esc(expense.title)}</h3>
-              ${expense.recurring && expense.cycleLabel ? `<p class="expense-cycle">${esc(expense.cycleLabel)}</p>` : ''}
-            </div>
-            <p class="expense-total">${money(expense.total)}</p>
-          </div>
-          ${expense.splits.map((split) => {
-            const person = memberById(split.memberId)
-            const amount = euroFor(expense, split)
-            return `
-              <div class="split-row ${split.paid ? 'is-paid' : ''}">
-                <div class="split-person">
-                  ${avatar(person, 'split-avatar')}
-                  <div>
-                    <p class="split-name">${esc(person?.name || '?')} ${split.memberId === DATA.me.id ? '<span class="tag tag--plain">tú</span>' : ''} ${expense.splitMode === 'percent' ? `<span class="meta-text">(${split.value}%)</span>` : ''}</p>
-                    <p class="split-amount">${money(amount)}${split.paid && split.paidAt ? ` · ${relTime(split.paidAt)}` : ''}</p>
-                  </div>
-                </div>
-                <button type="button" class="paid-btn ${split.paid ? 'is-paid' : ''}" data-action="toggle-paid" data-expense="${expense.id}" data-member="${split.memberId}">
-                  ${split.paid ? '✓ Pagado' : 'Marcar pagado'}
-                </button>
-              </div>
-            `
-          }).join('')}
-        </article>
-      `
-    }
+    function euroFor(exp, split) { return exp.splitMode === 'percent' ? (exp.total * split.value) / 100 : split.value }
 
     function renderExpenses() {
+      const list = DATA.expenses
       return `
-        <section aria-labelledby="expensesTitle">
-          <div class="panel-head" style="padding-inline: 0.25rem;">
-            <h2 class="panel-title" id="expensesTitle">Facturas y Gastos Divididos</h2>
-            <span class="panel-hint">Usa el botón ＋</span>
+        <div class="space-y-3">
+          <div class="flex items-center justify-between px-1">
+            <h2 class="font-extrabold text-slate-900 text-base">Facturas y Gastos Divididos</h2>
+            <span class="text-[11px] font-semibold text-slate-400">Usa el botón ＋</span>
           </div>
-          ${DATA.expenses.length === 0 ? '<div class="panel"><p class="empty">No hay gastos registrados</p></div>' : DATA.expenses.map(expenseMarkup).join('')}
-        </section>
+          ${list.length === 0 ? '<div class="bg-white rounded-3xl p-6 text-center text-sm text-slate-400">No hay gastos registrados</div>' : ''}
+          ${list.map((exp) => expenseCard(exp)).join('')}
+        </div>
       `
     }
 
-    function togglePaid(expenseId, memberId) {
-      const expense = DATA.expenses.find((entry) => entry.id === expenseId)
-      const split = expense?.splits.find((entry) => entry.memberId === memberId)
-      if (!expense || !split) return
-      split.paid = !split.paid
-      split.paidAt = split.paid ? new Date().toISOString() : null
-      api('/expenses/' + expenseId + '/paid', { method: 'POST', body: { memberId, paid: split.paid } })
-        .then(() => loadData())
-        .catch((err) => toast(err.message, 'error'))
+    function expenseCard(exp) {
+      const allPaid = exp.allPaid
+      return `
+        <div class="bg-white rounded-3xl p-4 shadow-sm border ${allPaid ? 'border-emerald-200' : 'border-slate-100'} space-y-3">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${exp.recurring ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-600'}">${exp.recurring ? '🔄 Recurrente' : '📌 Eventual'}</span>
+                <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">${exp.splitMode === 'percent' ? 'Por %' : 'Importe fijo'}</span>
+                ${exp.visibility === 'selected' ? '<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">🔒 Privado</span>' : ''}
+              </div>
+              <h3 class="font-extrabold text-slate-900 text-base mt-1">${esc(exp.title)}</h3>
+              ${exp.recurring && exp.cycleLabel ? `<p class="text-[11px] text-slate-400 font-medium">${esc(exp.cycleLabel)}</p>` : ''}
+            </div>
+            <div class="text-right shrink-0">
+              <p class="text-lg font-black text-slate-900">${money(exp.total)}</p>
+              <div class="flex items-center justify-end gap-1 mt-1">
+                <button onclick="openExpenseModal('${exp.id}')" class="text-xs font-bold px-2 py-1 rounded-lg bg-slate-100 text-slate-700 active:bg-slate-200">✎ Editar</button>
+                <button onclick="removeExpense('${exp.id}')" class="text-xs font-bold px-2 py-1 rounded-lg bg-rose-50 text-rose-600">✕</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="space-y-2 pt-1">
+            ${exp.splits.map((sp) => {
+              const m = memberById(sp.memberId)
+              const euros = euroFor(exp, sp)
+              const canPay = sp.memberId === DATA.me.id || DATA.me.role === 'admin'
+              return `
+                <div class="flex items-center justify-between p-2.5 rounded-2xl ${sp.paid ? 'bg-emerald-50/70 border border-emerald-100' : 'bg-slate-50 border border-slate-200/60'}">
+                  <div class="flex items-center gap-2.5">
+                    ${avatar(m, 32)}
+                    <div>
+                      <p class="text-sm font-bold text-slate-900">${esc(m ? m.name : '?')} ${sp.memberId === DATA.me.id ? '<span class="text-[10px] uppercase text-blue-600 font-extrabold">tú</span>' : ''} ${exp.splitMode === 'percent' ? `<span class="text-xs font-semibold text-slate-400">(${sp.value}%)</span>` : ''}</p>
+                      <p class="text-xs font-extrabold text-slate-700">${money(euros)}${sp.paid && sp.paidAt ? ` · ${relTime(sp.paidAt)}` : ''}</p>
+                    </div>
+                  </div>
+                  ${canPay ? `
+                    <button onclick="toggleExpensePaid('${exp.id}', '${sp.memberId}', ${!sp.paid})" class="px-3 py-1.5 rounded-xl text-xs font-extrabold transition active:scale-95 ${sp.paid ? 'bg-emerald-600 text-white' : 'bg-white border border-slate-300 text-slate-700'}">${sp.paid ? '✓ Pagado' : 'Marcar pagado'}</button>
+                  ` : `<span class="text-xs font-bold ${sp.paid ? 'text-emerald-600' : 'text-slate-400'}">${sp.paid ? '✓ Pagado' : 'Pendiente'}</span>`}
+                </div>
+              `
+            }).join('')}
+          </div>
+
+          ${exp.recurring ? `
+            <div class="pt-2 border-t border-slate-100 flex items-center justify-between">
+              <span class="text-[11px] text-slate-400 font-medium">¿Llegó el recibo del nuevo periodo?</span>
+              <button onclick="renewExpenseCycle('${exp.id}')" class="text-xs font-bold px-3 py-1.5 rounded-xl bg-amber-50 text-amber-800 border border-amber-200 active:scale-95">↻ Nuevo ciclo / mes</button>
+            </div>
+          ` : ''}
+        </div>
+      `
     }
 
-    function openExpenseForm() {
-      openSheet('Nuevo Gasto Compartido', `
-        <form id="expenseForm">
-          <label class="field">
-            <span>Concepto</span>
-            <input type="text" name="title" placeholder="Ej. Alquiler, Luz, Agua…" required>
-          </label>
-          <div class="field-row">
-            <label class="field">
-              <span>Importe total (€)</span>
-              <input type="number" name="total" min="0" step="0.01" value="50" required>
-            </label>
-            <label class="field">
-              <span>Frecuencia</span>
-              <select name="recurring">
-                <option value="true">🔄 Recurrente</option>
-                <option value="false">📌 Eventual</option>
-              </select>
-            </label>
-          </div>
-          <p class="hint">Se repartirá al 50 % entre los dos administradores.</p>
-          <div class="form-actions">
-            <button type="submit" class="btn-dark">Crear gasto dividido</button>
-          </div>
-        </form>
-      `)
+    async function toggleExpensePaid(expId, memberId, paid) {
+      try { await api('/expenses/' + expId + '/paid', { method: 'POST', body: { memberId, paid } }); await loadData() } catch (err) { toast(err.message, 'error') }
     }
-
-    function saveExpense(form) {
-      const data = new FormData(form)
-      const title = String(data.get('title') || '').trim()
-      const total = Number(data.get('total')) || 0
-      if (!title) { toast('Ponle un concepto.', 'error'); return }
-      if (total <= 0) { toast('El importe debe ser mayor que cero.', 'error'); return }
-      const admins = DATA.members.filter((m) => m.role === 'admin')
-      const splits = admins.map((m) => ({ memberId: m.id, value: 50 }))
-      api('/expenses', { method: 'POST', body: { title, total, recurring: data.get('recurring') === 'true', cycleLabel: data.get('recurring') === 'true' ? 'Mes actual' : 'Eventual', splitMode: 'percent', visibility: 'all', splits } })
-        .then(() => { closeSheet(); loadData(); toast('Gasto creado.', 'ok') })
-        .catch((err) => toast(err.message, 'error'))
+    async function renewExpenseCycle(expId) {
+      try { await api('/expenses/' + expId + '/cycle', { method: 'POST' }); await loadData(); toast('Nuevo ciclo iniciado.', 'ok') } catch (err) { toast(err.message, 'error') }
+    }
+    async function removeExpense(expId) {
+      if (!confirm('¿Eliminar este gasto?')) return
+      try { await api('/expenses/' + expId, { method: 'DELETE' }); await loadData() } catch (err) { toast(err.message, 'error') }
     }
 
     // =========================================================
     // 8. VISTA ACTIVIDAD
     // =========================================================
     function renderActivity() {
+      const logs = DATA.activity
+      const repeats = DATA.repeatCompletions || []
       return `
-        <section class="panel" aria-labelledby="activityTitle">
-          <div class="panel-head">
-            <h2 class="panel-title" id="activityTitle">Historial de Actividad</h2>
-            <span class="panel-hint">${DATA.activity.length + (DATA.repeatCompletions?.length || 0)} registros</span>
-          </div>
-          ${(DATA.repeatCompletions || []).length ? `
-            <div class="repeat-box">
-              <div class="repeat-head">
-                <p class="repeat-title">🔁 Registros de hoy</p>
-                <span class="panel-hint">${DATA.repeatCompletions.length}</span>
+        <div class="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-3">
+          <h2 class="font-extrabold text-slate-900 text-base">Historial de Actividad</h2>
+          ${repeats.length ? `
+            <div class="p-3 rounded-2xl bg-emerald-50 border border-emerald-100 space-y-2">
+              <div class="flex items-center justify-between">
+                <p class="text-xs font-extrabold uppercase tracking-wider text-emerald-700">🔁 Registros de hoy</p>
+                <span class="text-[11px] font-bold text-emerald-700">${repeats.length}</span>
               </div>
-              ${DATA.repeatCompletions.map((record) => `
-                <div class="repeat-row">
-                  ${avatar(memberById(record.memberId), 'split-avatar')}
-                  <div style="min-width: 0;">
-                    <p class="repeat-text">${esc(record.title)}${record.note ? ` · <span>${esc(record.note)}</span>` : ''}</p>
-                    <p class="repeat-sub">${esc(memberById(record.memberId)?.name || 'Alguien')} · ${relTime(record.completedAt)}</p>
+              ${repeats.map((r) => `
+                <div class="flex items-center gap-2.5 p-2 rounded-xl bg-white/80">
+                  ${avatar({ name: r.memberName, color: r.memberColor, avatar: r.memberAvatar }, 26)}
+                  <div class="flex-1 min-w-0">
+                    <p class="text-xs font-bold text-slate-800 truncate">${esc(r.title)}${r.note ? ` · <span class="font-semibold text-slate-500">${esc(r.note)}</span>` : ''}</p>
+                    <p class="text-[10px] font-semibold text-slate-400">${esc(r.memberName)} · ${relTime(r.completedAt)}</p>
                   </div>
                 </div>
               `).join('')}
             </div>
           ` : ''}
-          ${DATA.activity.length === 0 ? '<p class="empty">Aún no hay movimientos registrados.</p>' : DATA.activity.map((entry) => `
-            <div class="activity-item">
-              ${avatar(memberById(entry.memberId), 'split-avatar')}
-              <div class="activity-copy">
-                <p class="activity-text"><strong>${esc(memberById(entry.memberId)?.name || 'Alguien')}</strong> ${esc(entry.title)}</p>
-                <p class="activity-time">${relTime(entry.createdAt)}${entry.detail ? ` · ${esc(entry.detail)}` : ''}</p>
+          ${logs.length === 0 ? '<p class="text-sm text-slate-400 text-center py-6">Aún no hay movimientos registrados.</p>' : ''}
+          <div class="space-y-2.5">
+            ${logs.map((log) => `
+              <div class="flex items-start gap-3 p-3 rounded-2xl bg-slate-50 border border-slate-100">
+                ${avatar({ name: log.memberName, color: log.memberColor, avatar: log.memberAvatar }, 32)}
+                <div class="flex-1">
+                  <p class="text-sm text-slate-800"><span class="font-extrabold">${esc(log.memberName)}</span> ${esc(log.title)}</p>
+                  <div class="flex items-center gap-2 mt-1"><span class="text-[11px] font-semibold text-slate-400">${relTime(log.createdAt)}</span>${log.detail ? `<span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-200 text-slate-600">${esc(log.detail)}</span>` : ''}</div>
+                </div>
               </div>
-            </div>
-          `).join('')}
-        </section>
+            `).join('')}
+          </div>
+        </div>
       `
     }
 
     // =========================================================
-    // 9. FAMILIA Y AJUSTES
+    // 9. MODALES DE CREACIÓN / EDICIÓN
     // =========================================================
-    function openSettings() { renderSettings(); document.getElementById('settingsSheet').showModal() }
-    function closeSettings() { document.getElementById('settingsSheet').close() }
+    let draft = null
+
+    function openModal(title) { $('#modalTitle').textContent = title; $('#modalOverlay').classList.remove('hidden'); $('#modalOverlay').classList.add('flex') }
+    function closeModal() { $('#modalOverlay').classList.add('hidden'); $('#modalOverlay').classList.remove('flex'); draft = null }
+
+    function openCreateModal(forcedType) {
+      const type = forcedType || (currentTab === 'gastos' ? 'expense' : 'task')
+      if (type === 'expense') return openExpenseModal()
+      return openTaskModal()
+    }
+
+    // ---- Compra ----
+    // La compra se añade siempre desde la barra de la lista (chips + revisión).
+
+    // ---- Tarea ----
+    const WEEKDAYS = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado']
+
+    // Guarda en el borrador lo que la persona ha escrito antes de volver a pintar
+    // el formulario (al cambiar visibilidad, frecuencia o participantes).
+    function taskDraftFromForm() {
+      if (!draft || !document.getElementById('taskTitle')) return
+      draft.title = $('#taskTitle').value
+      draft.notes = $('#taskNotes').value
+      if ($('#taskCat')) draft.category = $('#taskCat').value
+      if ($('#taskRec')) draft.recurrence = $('#taskRec').value
+      if ($('#taskDue')) draft.dueDate = $('#taskDue').value
+      if ($('#taskWeekday')) draft.weekday = Number($('#taskWeekday').value)
+      if ($('#taskInterval')) draft.intervalDays = Number($('#taskInterval').value) || 1
+      if ($('#taskAssigned')) draft.assignedTo = $('#taskAssigned').value
+      if ($('#taskAllowNotes')) draft.allowNotes = $('#taskAllowNotes').checked
+      if ($('#taskMultiPerDay')) draft.multiPerDay = $('#taskMultiPerDay').checked
+    }
+
+    function openTaskModal(taskId) {
+      const t = taskId ? DATA.tasks.find((x) => x.id === taskId) : null
+      draft = t
+        ? {
+            id: t.id, title: t.title, notes: t.notes || '', category: t.category,
+            visibility: t.visibility, recurrence: t.recurrence, intervalDays: t.intervalDays || 1,
+            weekday: Number.isInteger(t.weekday) ? t.weekday : -1,
+            dueDate: t.dueDate || DATA.today, assignedTo: t.assignedTo || '',
+            allowNotes: Boolean(t.allowNotes), multiPerDay: Boolean(t.multiPerDay),
+            memberIds: t.allowedMemberIds || [],
+          }
+        : {
+            title: '', notes: '', category: 'casa', visibility: 'all', recurrence: 'none',
+            intervalDays: 1, weekday: -1, dueDate: DATA.today, assignedTo: '', memberIds: [],
+            allowNotes: false, multiPerDay: false,
+          }
+      renderTaskModal()
+      openModal(t ? 'Editar Tarea' : 'Nueva Tarea')
+    }
+
+    function renderTaskModal() {
+      const d = draft
+      const isAdmin = DATA.me.role === 'admin'
+      const showWeekday = d.recurrence === 'weekly'
+      const showInterval = d.recurrence === 'custom'
+      $('#modalBody').innerHTML = `
+        <div class="space-y-3">
+          <label class="block text-xs font-bold text-slate-600">Descripción
+            <input id="taskTitle" type="text" value="${esc(d.title)}" placeholder="Ej. Limpiar cocina / Bañar al bebé" class="mt-1 w-full bg-slate-100 rounded-2xl px-3.5 py-3 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-slate-900" />
+          </label>
+          <div class="grid grid-cols-2 gap-2.5">
+            <label class="block text-xs font-bold text-slate-600">Categoría
+              <select id="taskCat" class="mt-1 w-full bg-slate-100 rounded-2xl px-3 py-3 text-sm font-semibold">${Object.entries(CAT_LABEL).map(([k, v]) => `<option value="${k}" ${d.category === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+            </label>
+            <label class="block text-xs font-bold text-slate-600">Frecuencia
+              <select id="taskRec" onchange="taskRecurrenceChanged(this.value)" class="mt-1 w-full bg-slate-100 rounded-2xl px-3 py-3 text-sm font-semibold">${Object.entries(REC_LABEL).map(([k, v]) => `<option value="${k}" ${d.recurrence === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+            </label>
+          </div>
+          <div class="grid ${showWeekday || showInterval ? 'grid-cols-2' : 'grid-cols-1'} gap-2.5">
+            <label class="block text-xs font-bold text-slate-600">Fecha
+              <input id="taskDue" type="date" value="${esc(d.dueDate || DATA.today)}" class="mt-1 w-full bg-slate-100 rounded-2xl px-3 py-2.5 text-sm font-semibold" />
+            </label>
+            ${showWeekday ? `
+              <label class="block text-xs font-bold text-slate-600">Día de la semana
+                <select id="taskWeekday" class="mt-1 w-full bg-slate-100 rounded-2xl px-3 py-2.5 text-sm font-semibold">
+                  ${WEEKDAYS.map((name, i) => `<option value="${i}" ${d.weekday === i ? 'selected' : ''}>${name}</option>`).join('')}
+                </select>
+              </label>
+            ` : ''}
+            ${showInterval ? `
+              <label class="block text-xs font-bold text-slate-600">Cada cuántos días
+                <input id="taskInterval" type="number" min="1" max="365" value="${d.intervalDays || 1}" class="mt-1 w-full bg-slate-100 rounded-2xl px-3 py-2.5 text-sm font-semibold" />
+              </label>
+            ` : ''}
+          </div>
+          <label class="block text-xs font-bold text-slate-600">Asignar a
+            <select id="taskAssigned" class="mt-1 w-full bg-slate-100 rounded-2xl px-3 py-3 text-sm font-semibold">
+              <option value="">👨‍👩‍👦 Toda la casa (sin asignar)</option>
+              ${DATA.members.map((m) => `<option value="${m.id}" ${d.assignedTo === m.id ? 'selected' : ''}>${esc(m.name)}${m.id === DATA.me.id ? ' (tú)' : ''}</option>`).join('')}
+            </select>
+          </label>
+          <p class="text-[11px] text-slate-400 -mt-1">Si asignas la tarea a una persona, solo ella recibirá el aviso.</p>
+          <div class="space-y-2 p-3 rounded-2xl bg-slate-100/70 border border-slate-200/60">
+            <label class="flex items-start gap-2.5 cursor-pointer">
+              <input id="taskAllowNotes" type="checkbox" ${d.allowNotes ? 'checked' : ''} onchange="taskToggleOption('allowNotes', this.checked)" class="mt-0.5 w-4 h-4 accent-slate-900" />
+              <span class="text-xs font-bold text-slate-700">📝 Activar anotaciones al completar
+                <span class="block text-[11px] font-medium text-slate-500">Podrás escribir una nota (ej. pañal mojado/sucio) que quedará en Actividad.</span>
+              </span>
+            </label>
+            <label class="flex items-start gap-2.5 cursor-pointer">
+              <input id="taskMultiPerDay" type="checkbox" ${d.multiPerDay ? 'checked' : ''} onchange="taskToggleOption('multiPerDay', this.checked)" class="mt-0.5 w-4 h-4 accent-slate-900" />
+              <span class="text-xs font-bold text-slate-700">🔁 Se repite varias veces al día
+                <span class="block text-[11px] font-medium text-slate-500">No desaparece al completarla: lleva la cuenta de hoy y registra cada vez.</span>
+              </span>
+            </label>
+          </div>
+          <label class="block text-xs font-bold text-slate-600">Notas (opcional)
+            <textarea id="taskNotes" rows="2" placeholder="Detalles útiles…" class="mt-1 w-full bg-slate-100 rounded-2xl px-3.5 py-2.5 text-sm font-medium">${esc(d.notes)}</textarea>
+          </label>
+          <div class="flex gap-2 bg-slate-100 p-1 rounded-2xl">
+            <button type="button" onclick="setTaskVisibility('all')" class="flex-1 py-2 rounded-xl text-xs font-extrabold ${d.visibility === 'all' ? 'bg-white shadow-sm text-slate-900' : 'text-slate-500'}">👨‍👩‍👦 Toda la familia</button>
+            <button type="button" onclick="setTaskVisibility('selected')" class="flex-1 py-2 rounded-xl text-xs font-extrabold ${d.visibility === 'selected' ? 'bg-white shadow-sm text-slate-900' : 'text-slate-500'}" ${!isAdmin ? 'disabled style="opacity:.4"' : ''}>🔒 Solo algunos</button>
+          </div>
+          <div id="taskMembersBox" class="${d.visibility === 'selected' ? '' : 'hidden'} space-y-2">
+            <p class="text-xs font-bold text-slate-600">¿Quiénes la ven?</p>
+            <div class="flex flex-wrap gap-2">
+              ${DATA.members.map((m) => {
+                const on = d.memberIds.includes(m.id)
+                return `<button type="button" onclick="toggleTaskMember('${m.id}')" class="flex items-center gap-2 px-3 py-2 rounded-2xl text-sm font-bold border-2 ${on ? 'bg-slate-900 text-white border-slate-900' : 'bg-slate-100 text-slate-600 border-transparent'}">${avatar(m, 24)}<span>${esc(m.name)}</span></button>`
+              }).join('')}
+            </div>
+          </div>
+          <button onclick="submitTask()" class="w-full py-3.5 rounded-2xl bg-slate-900 text-white font-extrabold text-sm active:scale-[0.98]">Guardar</button>
+        </div>
+      `
+    }
+
+    function taskRecurrenceChanged(value) {
+      taskDraftFromForm()
+      draft.recurrence = value
+      if (value === 'weekly' && (!Number.isInteger(draft.weekday) || draft.weekday < 0)) {
+        const d = new Date((draft.dueDate || DATA.today) + 'T12:00:00')
+        draft.weekday = Number.isNaN(d.getDay()) ? 1 : d.getDay()
+      }
+      renderTaskModal()
+    }
+
+    function taskToggleOption(key, value) {
+      taskDraftFromForm()
+      draft[key] = value
+      renderTaskModal()
+    }
+
+    function setTaskVisibility(v) {
+      taskDraftFromForm()
+      draft.visibility = v
+      if (v === 'selected' && !draft.memberIds.length) draft.memberIds = [DATA.me.id]
+      renderTaskModal()
+    }
+    function toggleTaskMember(id) {
+      taskDraftFromForm()
+      draft.memberIds = draft.memberIds.includes(id) ? draft.memberIds.filter((x) => x !== id) : [...draft.memberIds, id]
+      renderTaskModal()
+    }
+
+    async function submitTask() {
+      taskDraftFromForm()
+      const title = draft.title.trim()
+      if (!title) return toast('Escribe la tarea.', 'error')
+      const visibility = draft.visibility
+      const memberIds = visibility === 'selected' ? draft.memberIds : []
+      if (visibility === 'selected' && !memberIds.length) return toast('Elige al menos una persona.', 'error')
+      const editing = Boolean(draft.id)
+      const body = {
+        title,
+        notes: draft.notes.trim(),
+        category: draft.category,
+        visibility,
+        recurrence: draft.recurrence,
+        dueDate: draft.dueDate || DATA.today,
+        weekday: draft.weekday,
+        intervalDays: draft.intervalDays,
+        assignedTo: draft.assignedTo || null,
+        allowNotes: Boolean(draft.allowNotes),
+        multiPerDay: Boolean(draft.multiPerDay),
+        memberIds,
+      }
+      try {
+        if (editing) await api('/tasks/' + draft.id, { method: 'PATCH', body })
+        else await api('/tasks', { method: 'POST', body })
+        closeModal()
+        await loadData()
+        toast(editing ? 'Tarea actualizada.' : 'Tarea creada.', 'ok')
+      } catch (e) { toast(e.message, 'error') }
+    }
+    function openEditTask(id) { openTaskModal(id) }
+
+    // ---- Gasto ----
+    function openExpenseModal(expId) {
+      const exp = expId ? DATA.expenses.find((x) => x.id === expId) : null
+      if (exp) {
+        draft = { id: exp.id, title: exp.title, total: exp.total, recurring: exp.recurring, cycleLabel: exp.cycleLabel || '', splitMode: exp.splitMode, visibility: exp.visibility, splits: exp.splits.map((s) => ({ memberId: s.memberId, value: s.value })) }
+      } else {
+        const ids = DATA.members.map((m) => m.id)
+        draft = { title: '', total: 100, recurring: true, cycleLabel: '', splitMode: 'percent', visibility: 'all', splits: makeEqualSplits(ids, 'percent', 100) }
+      }
+      renderExpenseModal()
+      openModal(exp ? 'Editar Gasto' : 'Nuevo Gasto Compartido')
+    }
+
+    function makeEqualSplits(ids, mode, total) {
+      const n = ids.length
+      if (!n) return []
+      const target = mode === 'percent' ? 100 : total
+      const base = Math.floor((target / n) * 100) / 100
+      const rem = Math.round((target - base * n) * 100) / 100
+      return ids.map((id, i) => ({ memberId: id, value: Number((base + (i === 0 ? rem : 0)).toFixed(2)) }))
+    }
+
+    function renderExpenseModal() {
+      const d = draft
+      const sum = d.splits.reduce((a, s) => a + (Number(s.value) || 0), 0)
+      const valid = d.splitMode === 'percent' ? Math.abs(sum - 100) < 0.02 : Math.abs(sum - d.total) < 0.02
+      const isAdmin = DATA.me.role === 'admin'
+      $('#modalBody').innerHTML = `
+        <div class="space-y-3.5">
+          <label class="block text-xs font-bold text-slate-600">Concepto
+            <input id="expTitle" type="text" value="${esc(d.title)}" placeholder="Ej. Alquiler, Luz, Agua…" class="mt-1 w-full bg-slate-100 rounded-2xl px-3.5 py-2.5 text-sm font-bold" />
+          </label>
+          <div class="grid grid-cols-2 gap-2.5">
+            <label class="block text-xs font-bold text-slate-600">Importe Total (€)
+              <input id="expTotal" type="number" step="0.01" min="0" value="${d.total}" class="mt-1 w-full bg-slate-100 rounded-2xl px-3.5 py-2.5 text-sm font-extrabold" />
+            </label>
+            <label class="block text-xs font-bold text-slate-600">Frecuencia
+              <select id="expRec" class="mt-1 w-full bg-slate-100 rounded-2xl px-3 py-2.5 text-sm font-bold"><option value="true" ${d.recurring ? 'selected' : ''}>🔄 Recurrente</option><option value="false" ${!d.recurring ? 'selected' : ''}>📌 Eventual</option></select>
+            </label>
+          </div>
+          <div>
+            <div class="flex items-center justify-between mb-1.5">
+              <label class="text-xs font-bold text-slate-600">Dividir por:</label>
+              <button type="button" onclick="expenseEqual()" class="text-[11px] font-extrabold text-indigo-600 bg-indigo-50 px-2.5 py-1 rounded-lg">⚖️ Repartir equitativo</button>
+            </div>
+            <div class="grid grid-cols-2 gap-2 bg-slate-100 p-1 rounded-2xl">
+              <button type="button" onclick="expenseMode('percent')" class="py-2 rounded-xl text-xs font-extrabold ${d.splitMode === 'percent' ? 'bg-white shadow-sm text-slate-900' : 'text-slate-500'}">Porcentaje (%)</button>
+              <button type="button" onclick="expenseMode('amount')" class="py-2 rounded-xl text-xs font-extrabold ${d.splitMode === 'amount' ? 'bg-white shadow-sm text-slate-900' : 'text-slate-500'}">Cantidad fija (€)</button>
+            </div>
+          </div>
+          <div class="space-y-2">
+            <label class="block text-xs font-bold text-slate-600">¿Quiénes participan?</label>
+            ${DATA.members.map((m) => {
+              const sp = d.splits.find((s) => s.memberId === m.id)
+              const on = !!sp
+              const euros = on ? (d.splitMode === 'percent' ? (d.total * sp.value) / 100 : sp.value) : 0
+              return `
+                <div class="flex items-center justify-between p-2.5 rounded-2xl border ${on ? 'bg-amber-50/40 border-amber-200' : 'bg-slate-50 border-slate-200 opacity-60'}">
+                  <label class="flex items-center gap-2.5 cursor-pointer">
+                    <input type="checkbox" ${on ? 'checked' : ''} onchange="expenseToggleMember('${m.id}')" class="w-4 h-4 accent-slate-900 rounded" />
+                    ${avatar(m, 30)}
+                    <div><p class="text-sm font-bold text-slate-900">${esc(m.name)}</p>${on ? `<p class="text-[11px] font-semibold text-slate-500">Toca: ${money(euros)}</p>` : ''}</div>
+                  </label>
+                  ${on ? `<div class="flex items-center gap-1"><input type="number" step="0.01" min="0" value="${sp.value}" onchange="expenseSetValue('${m.id}', this.value)" class="w-20 text-right bg-white border border-slate-300 rounded-xl px-2.5 py-1.5 text-sm font-extrabold" /><span class="text-xs font-extrabold text-slate-500 w-4">${d.splitMode === 'percent' ? '%' : '€'}</span></div>` : '<span class="text-xs text-slate-400">No participa</span>'}
+                </div>
+              `
+            }).join('')}
+          </div>
+          <div class="p-2.5 rounded-2xl text-xs font-bold flex items-center justify-between ${valid ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}">
+            <span>Total asignado:</span>
+            <span>${d.splitMode === 'percent' ? `${sum.toFixed(1)}% de 100%` : `${money(sum)} de ${money(d.total)}`}</span>
+          </div>
+          ${isAdmin ? `
+            <label class="block text-xs font-bold text-slate-600">Visibilidad
+              <select id="expVis" class="mt-1 w-full bg-slate-100 rounded-2xl px-3 py-2.5 text-sm font-semibold"><option value="all" ${d.visibility === 'all' ? 'selected' : ''}>👨‍👩‍👦 Visible para todos</option><option value="selected" ${d.visibility === 'selected' ? 'selected' : ''}>🔒 Solo quienes participan</option></select>
+            </label>
+          ` : ''}
+          <button onclick="submitExpense()" class="w-full py-3.5 rounded-2xl bg-slate-900 text-white font-extrabold text-sm active:scale-[0.98]">${d.id ? 'Guardar cambios' : 'Crear gasto dividido'}</button>
+        </div>
+      `
+    }
+    function expenseToggleMember(id) {
+      const idx = draft.splits.findIndex((s) => s.memberId === id)
+      if (idx >= 0) { if (draft.splits.length > 1) draft.splits.splice(idx, 1) }
+      else draft.splits.push({ memberId: id, value: 0 })
+      renderExpenseModal()
+    }
+    function expenseSetValue(id, val) { const sp = draft.splits.find((s) => s.memberId === id); if (sp) sp.value = Number(val) || 0; renderExpenseModal() }
+    function expenseMode(mode) { draft.splitMode = mode; draft.splits = makeEqualSplits(draft.splits.map((s) => s.memberId), mode, Number($('#expTotal')?.value) || draft.total); renderExpenseModal() }
+    function expenseEqual() { draft.splits = makeEqualSplits(draft.splits.map((s) => s.memberId), draft.splitMode, Number($('#expTotal')?.value) || draft.total); renderExpenseModal() }
+
+    async function submitExpense() {
+      const title = $('#expTitle').value.trim()
+      const total = Number($('#expTotal').value) || 0
+      if (!title) return toast('Ponle un concepto.', 'error')
+      if (total <= 0) return toast('El importe debe ser mayor que cero.', 'error')
+      if (!draft.splits.length) return toast('Elige al menos una persona.', 'error')
+      const sum = draft.splits.reduce((a, s) => a + (Number(s.value) || 0), 0)
+      const valid = draft.splitMode === 'percent' ? Math.abs(sum - 100) < 0.02 : Math.abs(sum - total) < 0.02
+      if (!valid) return toast(draft.splitMode === 'percent' ? 'El reparto debe sumar 100%.' : 'La suma debe igualar el importe.', 'error')
+      const body = { title, total, recurring: $('#expRec').value === 'true', cycleLabel: $('#expRec').value === 'true' ? 'Mes actual' : 'Eventual', splitMode: draft.splitMode, visibility: $('#expVis') ? $('#expVis').value : draft.visibility, splits: draft.splits.map((s) => ({ memberId: s.memberId, value: Number(s.value) || 0 })) }
+      const editing = Boolean(draft.id)
+      try {
+        if (editing) await api('/expenses/' + draft.id, { method: 'PATCH', body })
+        else await api('/expenses', { method: 'POST', body })
+        closeModal(); await loadData(); toast(editing ? 'Gasto actualizado.' : 'Gasto creado.', 'ok')
+      } catch (e) { toast(e.message, 'error') }
+    }
+
+    // =========================================================
+    // 10. FAMILIA Y AJUSTES
+    // =========================================================
+    function openSettings() { renderSettings(); $('#settingsOverlay').classList.remove('hidden'); $('#settingsOverlay').classList.add('flex') }
+    function closeSettings() { $('#settingsOverlay').classList.add('hidden'); $('#settingsOverlay').classList.remove('flex') }
 
     function renderSettings() {
       const meData = DATA.me
       $('#settingsBody').innerHTML = `
-        <div class="activity-item" style="margin-bottom: 0.8rem;">
-          ${avatar(memberById(DATA.me.id), 'split-avatar')}
-          <div class="activity-copy">
-            <p class="activity-text"><strong>${esc(meData.name)}</strong> · Administrador</p>
-            <p class="activity-time">Casa ${esc(DATA.household.name)} · Código ${esc(DATA.household.code)}</p>
+        <div class="bg-slate-100 rounded-2xl p-3 flex items-center gap-3">
+          ${avatar(meData, 50)}
+          <div class="flex-1 min-w-0">
+            <p class="font-extrabold text-slate-900 truncate">${esc(meData.name)}</p>
+            <p class="text-xs text-slate-500">${meData.role === 'admin' ? 'Administrador' : 'Miembro'} · Código ${esc(DATA.household.code)}</p>
+          </div>
+          <button onclick="openEditProfile()" class="text-xs font-bold px-3 py-1.5 rounded-xl bg-slate-900 text-white">✏️ Editar</button>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2">
+          <button onclick="openEditProfile()" class="flex items-center justify-between px-3 py-2.5 rounded-xl bg-white border border-slate-200 text-slate-700 font-bold text-xs"><span>🙂 Nombre y avatar</span><span>→</span></button>
+          <button onclick="changeMyPin()" class="flex items-center justify-between px-3 py-2.5 rounded-xl bg-white border border-slate-200 text-slate-700 font-bold text-xs"><span>🔑 Cambiar PIN</span><span>→</span></button>
+        </div>
+
+        <div class="bg-white border border-slate-100 rounded-2xl p-3 space-y-2">
+          <p class="text-sm font-extrabold text-slate-900">Cambiar de usuario</p>
+          <p class="text-xs text-slate-500">Para entrar con otro perfil de la casa (te pedirá su PIN).</p>
+          <div class="flex flex-wrap gap-2">
+            ${DATA.members.filter((m) => m.id !== DATA.me.id).map((m) => `
+              <button onclick="switchProfile('${m.id}')" class="flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold active:bg-slate-200">
+                ${avatar(m, 26)}<span>${esc(m.name)}</span>
+              </button>
+            `).join('') || '<span class="text-xs text-slate-400">No hay otros perfiles en casa.</span>'}
           </div>
         </div>
-        <p class="section-label" style="margin-top: 0;">Personas en casa</p>
-        ${DATA.members.map((member) => `
-          <div class="activity-item">
-            ${avatar(member, 'split-avatar')}
-            <div class="activity-copy">
-              <p class="activity-text"><strong>${esc(member.name)}</strong>${member.id === DATA.me.id ? ' <span class="tag tag--plain">tú</span>' : ''}</p>
-              <p class="activity-time">${member.role === 'admin' ? 'Administrador' : 'Miembro'}</p>
-            </div>
+
+        <div class="bg-white border border-slate-100 rounded-2xl p-3 space-y-2">
+          <p class="text-sm font-extrabold text-slate-900">Invitar a la casa</p>
+          <p class="text-xs text-slate-500">Comparte el enlace: quien lo abra entra directo a tu casa sin escribir el código.</p>
+          <button onclick="shareHouseLink()" class="w-full flex items-center justify-between px-3 py-2.5 rounded-xl bg-slate-900 text-white font-bold text-sm"><span>📎 Copiar enlace de invitación</span><span class="text-xs opacity-75">?casa=${esc(DATA.household.code)}</span></button>
+        </div>
+
+        <div>
+          <div class="flex items-center justify-between mb-2">
+            <p class="text-sm font-extrabold text-slate-900">Personas en casa</p>
+            <button onclick="openAddMember()" class="text-xs font-bold px-3 py-1.5 rounded-xl bg-slate-900 text-white">+ Añadir</button>
           </div>
-        `).join('')}
-        <div class="form-actions">
-          <button type="button" class="btn-ghost" data-action="reset-demo">Reiniciar datos de la demo</button>
+          <div class="space-y-2">
+            ${DATA.members.map((m) => `
+              <div class="flex items-center gap-3 p-2.5 rounded-2xl bg-white border border-slate-100">
+                ${avatar(m, 40)}
+                <div class="flex-1 min-w-0"><p class="text-sm font-bold text-slate-900 truncate">${esc(m.name)}${m.role === 'admin' ? ' ★' : ''}${m.id === DATA.me.id ? ' <span class="text-[10px] uppercase text-blue-600 font-extrabold">tú</span>' : ''}</p><p class="text-[11px] text-slate-400">${m.role === 'admin' ? 'Administrador' : 'Miembro'}</p></div>
+                ${DATA.me.role === 'admin' ? `<button onclick="openEditProfile('${m.id}')" class="text-xs font-bold px-2 py-1 rounded-lg bg-slate-100 text-slate-600">✎</button>` : ''}
+                ${m.id !== DATA.me.id && DATA.me.role === 'admin' ? `<button onclick="removeMember('${m.id}')" class="text-xs font-bold px-2 py-1 rounded-lg bg-rose-50 text-rose-600">Quitar</button>` : ''}
+                ${DATA.me.role === 'admin' ? `<button onclick="toggleMemberRole('${m.id}', '${m.role}')" class="text-xs font-bold px-2 py-1 rounded-lg bg-slate-100 text-slate-600">${m.role === 'admin' ? 'Quitar admin' : 'Hacer admin'}</button>` : ''}
+              </div>
+            `).join('')}
+          </div>
+        </div>
+
+        <div class="bg-white border border-slate-100 rounded-2xl p-3 space-y-2">
+          <p class="text-sm font-extrabold text-slate-900">Avisos y app</p>
+          <button onclick="togglePush()" class="w-full flex items-center justify-between px-3 py-2.5 rounded-xl bg-slate-100 text-slate-700 font-bold text-sm"><span>🔔 Notificaciones push</span><span id="pushState" class="text-xs">${DATA.me.hasPush ? 'Activadas' : 'Desactivadas'}</span></button>
+          <button onclick="installApp()" id="installBtn" class="w-full flex items-center justify-between px-3 py-2.5 rounded-xl bg-slate-100 text-slate-700 font-bold text-sm ${deferredInstallPrompt ? '' : 'hidden'}"><span>📲 Instalar en el móvil</span><span class="text-xs">Añadir a pantalla de inicio</span></button>
+          <button onclick="logout()" class="w-full flex items-center justify-between px-3 py-2.5 rounded-xl bg-rose-50 text-rose-600 font-bold text-sm"><span>Salir</span><span class="text-xs">Cerrar mi sesión</span></button>
         </div>
       `
     }
 
-    // =========================================================
-    // 10. MODALES (SHEETS)
-    // =========================================================
-    const sheet = document.getElementById('sheet')
-    const sheetBody = document.getElementById('sheetBody')
-    const sheetTitle = document.getElementById('sheetTitle')
+    // ---- Editar mi perfil (nombre + avatar + color) ----
+    let profileDraft = null
+    const AVATAR_CHOICES = ['👨🏻', '👩🏻', '🧑🏻', '👦🏻', '👧🏻', '👴🏻', '👵🏻', '👶🏻', '🧔🏻', '👩🏽', '👨🏿', '🐶', '🐱', '🦊', '🐻', '🐼', '🦁', '🐸', '🦄', '🐧', '🐨', '🐯', '🐰', '🐹', '🌸', '🌻', '⭐', '⚽', '🎮', '🎧', '📚', '🍳', '🚗', '✈️']
 
-    function openSheet(title, html) {
-      sheetTitle.textContent = title
-      sheetBody.innerHTML = html
-      if (!sheet.open) sheet.showModal()
-    }
-    function closeSheet() { if (sheet.open) sheet.close() }
-
-    // =========================================================
-    // 11. EVENTOS GLOBALES
-    // =========================================================
-    document.addEventListener('click', (event) => {
-      const trigger = event.target.closest('[data-action]')
-      if (!trigger) return
-      const action = trigger.dataset.action
-
-      if (action === 'switch-tab') {
-        currentTab = trigger.dataset.tab || 'compras'
-        renderAll()
-        document.getElementById('view').scrollIntoView({ behavior: 'smooth', block: 'start' })
-        return
+    function openEditProfile(memberId) {
+      const id = memberId || DATA.me.id
+      const m = memberById(id) || DATA.me
+      profileDraft = {
+        id,
+        self: id === DATA.me.id,
+        name: m.name,
+        avatar: m.avatar || '',
+        color: m.color || MEMBER_COLORS[0],
       }
-
-      if (action === 'add-suggestion') { addDraft(trigger.dataset.name); return }
-      if (action === 'remove-draft') { shoppingDraft.splice(Number(trigger.dataset.index), 1); saveState(); render(); return }
-      if (action === 'clear-draft') { shoppingDraft = []; saveState(); render(); return }
-      if (action === 'open-review') { openReview(); return }
-      if (action === 'review-remove') { shoppingDraft.splice(Number(trigger.dataset.index), 1); saveState(); if (!shoppingDraft.length) { closeSheet(); render(); return } openReview(); return }
-      if (action === 'toggle-item' || action === 'undo-item') { toggleItem(trigger.dataset.id); return }
-      if (action === 'remove-item') { removeItem(trigger.dataset.id); return }
-
-      if (action === 'task-tap') {
-        const task = DATA.tasks.find((entry) => entry.id === trigger.dataset.id)
-        if (!task) return
-        if (task.isDone) undoTask(task.id)
-        else if (task.allowNotes) openCompletion(task)
-        else completeTask(task.id)
-        return
-      }
-
-      if (action === 'edit-task') { openTaskForm(trigger.dataset.id); return }
-
-      if (action === 'quick-note') { const field = $('#completionNote'); if (field) field.value = trigger.dataset.note || ''; return }
-      if (action === 'complete-no-note') { closeSheet(); completeTask(trigger.dataset.id); return }
-
-      if (action === 'toggle-paid') { togglePaid(trigger.dataset.expense, trigger.dataset.member); return }
-
-      if (action === 'reset-demo') { /* no-op in production */ }
-    })
-
-    document.addEventListener('submit', (event) => {
-      const form = event.target
-      if (form.id === 'quickAddForm') {
-        event.preventDefault()
-        const input = $('#quickShopInput')
-        const value = input?.value || ''
-        if (input) input.value = ''
-        addDraft(value)
-        return
-      }
-      if (form.id === 'reviewForm') { event.preventDefault(); saveReview(); return }
-      if (form.id === 'completionForm') { event.preventDefault(); const taskId = $('#completionTaskId')?.value; const note = $('#completionNote')?.value.trim() || ''; closeSheet(); if (taskId) completeTask(taskId, note); return }
-      if (form.id === 'taskForm') { event.preventDefault(); saveTask(form); return }
-      if (form.id === 'expenseForm') { event.preventDefault(); saveExpense(form); return }
-    })
-
-    document.addEventListener('change', (event) => {
-      if (event.target.id === 'storeFilter') { storeFilter = event.target.value; render(); }
-    })
-
-    document.getElementById('sheetClose').addEventListener('click', closeSheet)
-    document.getElementById('settingsSheetClose').addEventListener('click', closeSettings)
-
-    document.getElementById('fab').addEventListener('click', () => {
-      if (currentTab === 'gastos') openExpenseForm()
-      else openTaskForm()
-    })
-
-    // Fallback para navegadores sin `closedby`: cerrar al tocar fuera del contenido.
-    if (!('closedBy' in HTMLDialogElement.prototype)) {
-      let pressedOutside = false
-      const isOutside = (event, dialog) => {
-        const rect = dialog.getBoundingClientRect()
-        return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom
-      }
-      sheet.addEventListener('pointerdown', (event) => { pressedOutside = isOutside(event, sheet) })
-      sheet.addEventListener('pointerup', (event) => { if (pressedOutside && isOutside(event, sheet)) sheet.close() })
-      const settingsSheet = document.getElementById('settingsSheet')
-      settingsSheet.addEventListener('pointerdown', (event) => { pressedOutside = isOutside(event, settingsSheet) })
-      settingsSheet.addEventListener('pointerup', (event) => { if (pressedOutside && isOutside(event, settingsSheet)) settingsSheet.close() })
+      renderProfileModal()
+      openModal(id === DATA.me.id ? 'Mi perfil' : 'Editar perfil')
     }
 
+    function profileDraftFromForm() {
+      if (!profileDraft || !document.getElementById('profileName')) return
+      profileDraft.name = $('#profileName').value
+    }
+
+    function renderProfileModal() {
+      const p = profileDraft
+      $('#modalBody').innerHTML = `
+        <div class="space-y-4">
+          <div class="flex items-center gap-3 p-3 rounded-2xl bg-slate-100">
+            ${avatar(p, 56)}
+            <div class="flex-1">
+              <p class="text-sm font-extrabold text-slate-900">${esc(p.name || 'Sin nombre')}</p>
+              <p class="text-xs text-slate-500">Así te verá la familia</p>
+            </div>
+          </div>
+          <label class="block text-xs font-bold text-slate-600">Nombre
+            <input id="profileName" type="text" maxlength="40" value="${esc(p.name)}" class="mt-1 w-full bg-slate-100 rounded-2xl px-3.5 py-3 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-slate-900" />
+          </label>
+          <div>
+            <p class="text-xs font-bold text-slate-600 mb-1.5">Avatar</p>
+            <div class="grid grid-cols-7 gap-1.5">
+              <button type="button" onclick="profileSetAvatar('')" class="h-10 rounded-xl text-[10px] font-extrabold border-2 ${p.avatar === '' ? 'bg-slate-900 text-white border-slate-900' : 'bg-slate-100 text-slate-500 border-transparent'}">ABC</button>
+              ${AVATAR_CHOICES.map((emoji) => `<button type="button" onclick="profileSetAvatar('${emoji}')" class="h-10 rounded-xl text-xl border-2 ${p.avatar === emoji ? 'bg-slate-900 border-slate-900' : 'bg-slate-100 border-transparent'}">${emoji}</button>`).join('')}
+            </div>
+          </div>
+          <div>
+            <p class="text-xs font-bold text-slate-600 mb-1.5">Color</p>
+            <div class="flex flex-wrap gap-2">
+              ${MEMBER_COLORS.map((color) => `<button type="button" onclick="profileSetColor('${color}')" class="w-8 h-8 rounded-full border-2 ${p.color === color ? 'border-slate-900 ring-2 ring-slate-300' : 'border-white'}" style="background:${color}"></button>`).join('')}
+            </div>
+          </div>
+          <button onclick="submitProfile()" class="w-full py-3.5 rounded-2xl bg-slate-900 text-white font-extrabold text-sm active:scale-[0.98]">Guardar perfil</button>
+        </div>
+      `
+    }
+
+    function profileSetAvatar(emoji) {
+      profileDraftFromForm()
+      profileDraft.avatar = emoji
+      renderProfileModal()
+    }
+    function profileSetColor(color) {
+      profileDraftFromForm()
+      profileDraft.color = color
+      renderProfileModal()
+    }
+
+    async function submitProfile() {
+      profileDraftFromForm()
+      const name = profileDraft.name.trim()
+      if (!name) return toast('Escribe tu nombre.', 'error')
+      const body = { name, avatar: profileDraft.avatar, color: profileDraft.color }
+      try {
+        if (profileDraft.self) await api('/me', { method: 'PATCH', body })
+        else await api('/members/' + profileDraft.id, { method: 'PATCH', body })
+        closeModal()
+        await loadData()
+        openSettings()
+        toast('Perfil actualizado.', 'ok')
+      } catch (e) { toast(e.message, 'error') }
+    }
+
+    function changeMyPin() {
+      const current = prompt('PIN actual:')
+      if (!current) return
+      const next = prompt('PIN nuevo (4–6 dígitos):')
+      if (!next || !/^\d{4,6}$/.test(next)) return toast('PIN inválido.', 'error')
+      api('/me', { method: 'PATCH', body: { pin: next, currentPin: current } }).then(() => { toast('PIN cambiado.', 'ok'); loadData() }).catch((e) => toast(e.message, 'error'))
+    }
+
+    function shareHouseLink() {
+      const url = `${location.origin}/?casa=${encodeURIComponent(DATA.household.code)}`
+      const done = () => toast('Enlace copiado. Compártelo para entrar sin código.', 'ok')
+      const fallback = () => { prompt('Copia este enlace:', url) }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(url).then(done).catch(fallback)
+      } else {
+        fallback()
+      }
+    }
+
+    function openAddMember() {
+      const name = prompt('Nombre de la persona:')
+      if (!name) return
+      const pin = prompt('PIN (4–6 dígitos):')
+      if (!pin || !/^\d{4,6}$/.test(pin)) return toast('PIN inválido.', 'error')
+      const color = MEMBER_COLORS[DATA.members.length % MEMBER_COLORS.length]
+      api('/members', { method: 'POST', body: { name, pin, role: 'member', color } }).then(() => { toast(name + ' añadido a la familia.', 'ok'); loadData(); openSettings() }).catch((e) => toast(e.message, 'error'))
+    }
+
+    function removeMember(id) {
+      if (!confirm('¿Quitar a esta persona de la casa?')) return
+      api('/members/' + id, { method: 'DELETE' }).then(() => { toast('Persona quitada.', 'ok'); loadData(); openSettings() }).catch((e) => toast(e.message, 'error'))
+    }
+
+    function toggleMemberRole(id, currentRole) {
+      api('/members/' + id, { method: 'PATCH', body: { role: currentRole === 'admin' ? 'member' : 'admin' } }).then(() => { loadData(); openSettings() }).catch((e) => toast(e.message, 'error'))
+    }
+
+    async function logout() {
+      closeSettings()
+      try { await api('/auth/logout', { method: 'POST' }) } catch { /* ignorar */ }
+      doLogoutLocal()
+    }
+
     // =========================================================
-    // 12. PWA Y PUSH
+    // 11. PWA Y PUSH
     // =========================================================
     function urlBase64ToUint8Array(base64String) {
       const padding = '='.repeat((4 - (base64String.length % 4)) % 4)
@@ -1577,22 +1637,35 @@
           const sub = await reg.pushManager.getSubscription()
           if (sub) { await api('/push/unsubscribe', { method: 'POST', body: { endpoint: sub.endpoint } }); await sub.unsubscribe() }
           toast('Avisos desactivados.', 'ok'); await loadData(); openSettings()
-        } else { await subscribePush(); openSettings() }
+        } else {
+          await subscribePush()
+          openSettings()
+        }
       } catch (e) { toast(e.message || 'No pudimos configurar los avisos.', 'error') }
     }
 
     async function installApp() {
-      if (deferredInstallPrompt) { deferredInstallPrompt.prompt(); await deferredInstallPrompt.userChoice; deferredInstallPrompt = null }
-      else { toast('Usa el menú del navegador: «Añadir a pantalla de inicio».', 'error') }
+      if (deferredInstallPrompt) {
+        deferredInstallPrompt.prompt()
+        await deferredInstallPrompt.userChoice
+        deferredInstallPrompt = null
+      } else {
+        toast('Usa el menú del navegador: «Añadir a pantalla de inicio».', 'error')
+      }
     }
 
-    window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredInstallPrompt = e })
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault()
+      deferredInstallPrompt = e
+      const btn = $('#installBtn')
+      if (btn) btn.classList.remove('hidden')
+    })
 
-    if ('serviceWorker' in navigator) { navigator.serviceWorker.register('/sw.js').catch(() => {}) }
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {})
+    }
 
-    // =========================================================
-    // 13. TIEMPO REAL (SSE)
-    // =========================================================
+    // tiempo real (SSE)
     let sse = null
     function connectSSE() {
       if (!TOKEN) return
@@ -1605,7 +1678,7 @@
     document.addEventListener('visibilitychange', () => { if (!document.hidden && TOKEN) loadData() })
 
     // =========================================================
-    // 14. TUTORIAL / ONBOARDING
+    // TUTORIAL / ONBOARDING
     // =========================================================
     const TUTORIAL = [
       { icon: '🏠', title: 'Bienvenido a tu hogar', body: 'Todo en un solo panel: tareas, compras y gastos compartidos. Cada persona marca lo suyo.' },
@@ -1616,30 +1689,50 @@
     ]
     let tutorialIndex = 0
 
-    function maybeShowTutorial() { if (localStorage.getItem('notehome.onboarded') === '1') return; openTutorial() }
-    function openTutorial() { tutorialIndex = 0; document.getElementById('tutorialOverlay').classList.remove('hidden'); renderTutorial() }
+    function maybeShowTutorial() {
+      if (localStorage.getItem('notehome.onboarded') === '1') return
+      openTutorial()
+    }
+    function openTutorial() {
+      tutorialIndex = 0
+      $('#tutorialOverlay').classList.remove('hidden')
+      $('#tutorialOverlay').classList.add('flex')
+      renderTutorial()
+    }
     function renderTutorial() {
       const s = TUTORIAL[tutorialIndex]
-      document.getElementById('tutorialDots').innerHTML = TUTORIAL.map((_, i) => `<span class="tutorial-dot ${i === tutorialIndex ? 'active' : ''}"></span>`).join('')
-      const action = s.action === 'install' ? '<button onclick="tutorialInstall()" class="btn btn-primary" style="margin-top:1rem;width:100%">📲 Instalar ahora</button>' : s.action === 'push' ? '<button onclick="tutorialPush()" class="btn btn-primary" style="margin-top:1rem;width:100%">🔔 Activar avisos</button>' : ''
-      document.getElementById('tutorialSlide').innerHTML = `
-        <div class="tutorial-icon">${s.icon}</div>
-        <h2 class="tutorial-title">${s.title}</h2>
-        <p class="tutorial-body">${s.body}</p>
+      $('#tutorialDots').innerHTML = TUTORIAL.map((_, i) => `<span class="w-2 h-2 rounded-full ${i === tutorialIndex ? 'bg-slate-900' : 'bg-slate-300'}"></span>`).join('')
+      const action = s.action === 'install'
+        ? '<button onclick="tutorialInstall()" class="w-full py-3.5 rounded-xl bg-slate-900 text-white font-extrabold mt-6">📲 Instalar ahora</button>'
+        : s.action === 'push'
+          ? '<button onclick="tutorialPush()" class="w-full py-3.5 rounded-xl bg-slate-900 text-white font-extrabold mt-6">🔔 Activar avisos</button>'
+          : ''
+      $('#tutorialSlide').innerHTML = `
+        <div class="w-20 h-20 mx-auto rounded-3xl bg-slate-100 flex items-center justify-center text-4xl">${s.icon}</div>
+        <h2 class="text-2xl font-extrabold mt-5">${s.title}</h2>
+        <p class="text-slate-500 mt-2 leading-relaxed">${s.body}</p>
         ${action}
       `
-      document.getElementById('tutorialPrev').hidden = tutorialIndex === 0
-      document.getElementById('tutorialNext').textContent = tutorialIndex === TUTORIAL.length - 1 ? 'Empezar' : 'Siguiente'
+      $('#tutorialPrev').classList.toggle('hidden', tutorialIndex === 0)
+      $('#tutorialNext').textContent = tutorialIndex === TUTORIAL.length - 1 ? 'Empezar' : 'Siguiente'
     }
-    function tutorialNext() { if (tutorialIndex >= TUTORIAL.length - 1) return finishTutorial(); tutorialIndex++; renderTutorial() }
+    function tutorialNext() {
+      if (tutorialIndex >= TUTORIAL.length - 1) return finishTutorial()
+      tutorialIndex++
+      renderTutorial()
+    }
     function tutorialPrev() { if (tutorialIndex > 0) { tutorialIndex--; renderTutorial() } }
-    function finishTutorial() { localStorage.setItem('notehome.onboarded', '1'); document.getElementById('tutorialOverlay').classList.add('hidden') }
+    function finishTutorial() {
+      localStorage.setItem('notehome.onboarded', '1')
+      $('#tutorialOverlay').classList.add('hidden')
+      $('#tutorialOverlay').classList.remove('flex')
+    }
     function skipTutorial() { finishTutorial() }
     function tutorialInstall() { installApp() }
     async function tutorialPush() { await subscribePush() }
 
     // =========================================================
-    // 15. INICIO
+    // 12. INICIO
     // =========================================================
     ;(async function init() {
       if (TOKEN) {
