@@ -215,7 +215,7 @@
       flex: 1;
       display: flex;
       flex-direction: column;
-      padding: 1.15rem 1.1rem 5.4rem;
+      padding: 1.15rem 1.1rem 1.6rem;
     }
 
     /* ---- grid 2x2 ---- */
@@ -286,6 +286,35 @@
     .view { display: grid; gap: 0.85rem; animation: view-in 180ms ease-out; }
     .view[hidden] { display: none; }
     @keyframes view-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+
+    /* ---- barra superior de cada vista (volver a inicio) ---- */
+    .view-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-bottom: 0.1rem;
+    }
+    .back-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.5rem 0.9rem;
+      border: 1px solid var(--line-strong);
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.7);
+      color: var(--ink);
+      font-size: 0.78rem;
+      font-weight: 800;
+      backdrop-filter: blur(12px);
+      transition: transform 140ms ease;
+    }
+    .back-btn:active { transform: scale(0.95); }
+    .view-breadcrumb {
+      color: var(--ink);
+      font-size: 0.76rem;
+      font-weight: 800;
+    }
 
     /* ---- paneles ---- */
     .panel {
@@ -560,8 +589,37 @@
     .repeat-text span { color: var(--muted); font-weight: 600; }
     .repeat-sub { margin: 0.05rem 0 0; color: var(--muted-2); font-size: 0.6rem; font-weight: 600; }
 
+    /* ---- barra de navegación inferior ---- */
+    .bottom-nav {
+      position: sticky;
+      bottom: 0;
+      z-index: 25;
+      display: flex;
+      align-items: center;
+      justify-content: space-around;
+      padding: 0.7rem 1rem calc(0.7rem + env(safe-area-inset-bottom));
+      border-top: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.82);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+    }
+    .bottom-btn {
+      display: grid;
+      place-items: center;
+      width: 2.6rem;
+      height: 2.4rem;
+      border: 0;
+      border-radius: 0.85rem;
+      background: transparent;
+      color: var(--muted-2);
+      transition: color 150ms ease, transform 140ms ease, background-color 150ms ease;
+    }
+    .bottom-btn svg { width: 1.35rem; height: 1.35rem; }
+    .bottom-btn.is-active { color: var(--indigo); background: var(--indigo-soft); }
+    .bottom-btn:active { transform: scale(0.92); }
+
     /* ---- botón flotante ---- */
-    .fab-wrap { position: fixed; right: max(1rem, calc(50% - 260px + 1rem)); bottom: 1.25rem; z-index: 30; }
+    .fab-wrap { position: fixed; right: max(1rem, calc(50% - 260px + 1rem)); bottom: 4.6rem; z-index: 30; }
     .fab {
       display: grid; place-items: center;
       width: 3.4rem; height: 3.4rem;
@@ -614,7 +672,7 @@
 
     @media (min-width: 640px) {
       .app-shell { margin-block-start: 0.75rem; }
-      .fab-wrap { right: max(1.5rem, calc(50% - 260px + 1.5rem)); bottom: 1.5rem; }
+      .fab-wrap { right: max(1.5rem, calc(50% - 260px + 1.5rem)); bottom: 4.8rem; }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -764,6 +822,18 @@
       <section class="view" id="viewContainer" aria-live="polite"></section>
     </main>
 
+    <nav class="bottom-nav" aria-label="Navegación rápida">
+      <button type="button" class="bottom-btn is-active" id="navHomeBtn" onclick="goHome()" aria-label="Inicio">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="2.2"/><rect x="13" y="3" width="8" height="8" rx="2.2"/><rect x="3" y="13" width="8" height="8" rx="2.2"/><rect x="13" y="13" width="8" height="8" rx="2.2"/></svg>
+      </button>
+      <button type="button" class="bottom-btn" id="navActivityBtn" onclick="switchTab('actividad')" aria-label="Actividad">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 18v-5M10 18V7M14 18v-8M18 18v-4"/></svg>
+      </button>
+      <button type="button" class="bottom-btn" id="navProfileBtn" onclick="openSettings()" aria-label="Familia y perfil">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 19.5c0-3.3 3.1-5.5 7-5.5s7 2.2 7 5.5v.5H5v-.5z"/></svg>
+      </button>
+    </nav>
+
     <div class="fab-wrap" id="fabHost">
       <button onclick="openCreateModal()" class="fab" aria-label="Crear">＋</button>
     </div>
@@ -869,7 +939,7 @@
     const PROFILE_KEY = 'notehome.profile'
     let TOKEN = localStorage.getItem(TOKEN_KEY)
     let DATA = null
-    let currentTab = 'compras'
+    let currentTab = 'home'
     let storeFilter = 'all'
     let shoppingDraft = []
     let completionTaskId = null
@@ -1127,39 +1197,63 @@
 
       ;['compras', 'tareas', 'gastos', 'actividad'].forEach((t) => {
         const el = document.getElementById('card-' + t)
+        if (!el) return
         if (t === currentTab) el.classList.add('is-active')
         else el.classList.remove('is-active')
       })
       updateFab()
+      updateBottomNav()
     }
 
-    // El botón flotante solo aparece donde aporta: tareas y facturas. En compras
-    // se añade desde la barra de la lista y en actividad no se crea nada.
+    // El botón flotante solo aparece en tareas y facturas; en inicio, compras
+    // y actividad no aporta nada.
     function updateFab() {
       const host = document.getElementById('fabHost')
       if (!host) return
       host.classList.toggle('hidden', !(currentTab === 'tareas' || currentTab === 'gastos'))
     }
 
+    // Marca el botón activo de la barra inferior según la pantalla.
+    function updateBottomNav() {
+      const homeBtn = document.getElementById('navHomeBtn')
+      const actBtn = document.getElementById('navActivityBtn')
+      if (homeBtn) homeBtn.classList.toggle('is-active', currentTab === 'home')
+      if (actBtn) actBtn.classList.toggle('is-active', currentTab === 'actividad')
+    }
+
     function switchTab(tab) {
       currentTab = tab
       renderBadges()
       renderView()
-      document.getElementById('viewContainer').scrollIntoView({ behavior: 'smooth', block: 'start' })
+      if (tab !== 'home') document.getElementById('viewContainer').scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+
+    function goHome() {
+      switchTab('home')
     }
 
     function renderView() {
-      const c = $('#viewContainer')
+      const navGrid = document.getElementById('navCards')
+      const view = $('#viewContainer')
+      if (currentTab === 'home') {
+        navGrid.hidden = false
+        view.hidden = true
+        view.innerHTML = ''
+        return
+      }
+      navGrid.hidden = true
+      view.hidden = false
+      const c = view
       // Conserva el foco y lo escrito si llega una actualización en tiempo real
       // mientras alguien está escribiendo en la lista de compras.
       const active = document.activeElement
       const focusedId = active && c.contains(active) && active.id ? active.id : null
       const caret = focusedId ? active.selectionStart : null
       const value = focusedId ? active.value : null
-      if (currentTab === 'compras') c.innerHTML = renderShopping()
-      else if (currentTab === 'tareas') c.innerHTML = renderTasks()
-      else if (currentTab === 'gastos') c.innerHTML = renderExpenses()
-      else if (currentTab === 'actividad') c.innerHTML = renderActivity()
+      if (currentTab === 'compras') c.innerHTML = viewTopbar('compras') + renderShopping()
+      else if (currentTab === 'tareas') c.innerHTML = viewTopbar('tareas') + renderTasks()
+      else if (currentTab === 'gastos') c.innerHTML = viewTopbar('gastos') + renderExpenses()
+      else if (currentTab === 'actividad') c.innerHTML = viewTopbar('actividad') + renderActivity()
       if (focusedId) {
         const el = document.getElementById(focusedId)
         if (el) {
@@ -1168,6 +1262,17 @@
           try { if (caret != null) el.setSelectionRange(caret, caret) } catch { /* no soportado */ }
         }
       }
+    }
+
+    // Cabecera de cada vista: botón para volver al inicio + nombre de la sección.
+    function viewTopbar(viewKey) {
+      const labels = { compras: 'Compras', tareas: 'Tareas del Hogar', gastos: 'Facturas y Gastos', actividad: 'Actividad' }
+      return `
+        <div class="view-topbar">
+          <button type="button" class="back-btn" onclick="goHome()">◀ Inicio</button>
+          <span class="view-breadcrumb">${esc(labels[viewKey] || '')}</span>
+        </div>
+      `
     }
 
     // =========================================================
