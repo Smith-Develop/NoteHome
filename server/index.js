@@ -155,12 +155,22 @@ function taskRecipients(task, session, { excludeSelf = true } = {}) {
 function serializeTask(task, session) {
   const allowed = task.visibility === 'all' ? [] : taskAllowedMembers(task.id)
   const today = dateKey()
+  const multiPerDay = Boolean(task.multi_per_day)
   const completedDay = task.completed_at ? dateKey(new Date(task.completed_at)) : null
-  const isDone = task.recurrence === 'none' ? Boolean(task.completed_at) : completedDay === today
+  const isDone = multiPerDay ? false : task.recurrence === 'none' ? Boolean(task.completed_at) : completedDay === today
   let state = 'today'
   if (isDone) state = 'done'
-  else if (task.due_date && task.due_date > today) state = 'upcoming'
-  else if (task.due_date && task.due_date < today) state = 'overdue'
+  else if (!multiPerDay && task.due_date && task.due_date > today) state = 'upcoming'
+  else if (!multiPerDay && task.due_date && task.due_date < today) state = 'overdue'
+
+  const startOfToday = new Date()
+  startOfToday.setHours(0, 0, 0, 0)
+  const completionsToday = db
+    .prepare('SELECT COUNT(*) AS n FROM completions WHERE task_id = ? AND completed_at >= ?')
+    .get(task.id, startOfToday.toISOString()).n
+  const lastCompletion = db
+    .prepare('SELECT note FROM completions WHERE task_id = ? ORDER BY completed_at DESC LIMIT 1')
+    .get(task.id)
 
   return {
     id: task.id,
@@ -171,6 +181,10 @@ function serializeTask(task, session) {
     recurrence: task.recurrence,
     intervalDays: task.interval_days,
     weekday: task.weekday,
+    allowNotes: Boolean(task.allow_notes),
+    multiPerDay,
+    completionsToday,
+    lastNote: lastCompletion?.note || '',
     dueDate: task.due_date,
     assignedTo: task.assigned_to,
     createdBy: task.created_by,
@@ -192,6 +206,7 @@ function serializeItem(item) {
     name: item.name,
     quantity: item.quantity,
     category: item.category,
+    store: item.store || '',
     note: item.note,
     priority: Boolean(item.priority),
     status: item.status,
@@ -310,13 +325,18 @@ function bootstrap(req) {
   // nombres y para repetir la compra habitual con un toque.
   const shopSuggestions = db
     .prepare(
-      `SELECT name, category, quantity, COUNT(*) AS times, MAX(created_at) AS last_used
+      `SELECT name, category, quantity, MAX(store) AS store, COUNT(*) AS times, MAX(created_at) AS last_used
        FROM shopping_items WHERE household_id = ?
        GROUP BY lower(name)
        ORDER BY times DESC, last_used DESC LIMIT 40`,
     )
     .all(session.household_id)
-    .map((row) => ({ name: row.name, category: row.category, quantity: row.quantity || '' }))
+    .map((row) => ({ name: row.name, category: row.category, quantity: row.quantity || '', store: row.store || '' }))
+
+  const stores = db
+    .prepare("SELECT DISTINCT store FROM shopping_items WHERE household_id = ? AND store <> '' ORDER BY store COLLATE NOCASE")
+    .all(session.household_id)
+    .map((row) => row.store)
 
   const expenseRows = db
     .prepare(
@@ -351,6 +371,36 @@ function bootstrap(req) {
     detail: a.detail,
     createdAt: a.created_at,
   }))
+
+  // Registros recientes de tareas que se repiten varias veces al día (pañal,
+  // agua, medicación…). Cada marca queda en «Realizadas» sin sacar la tarea
+  // de la lista de pendientes.
+  const startOfToday = new Date()
+  startOfToday.setHours(0, 0, 0, 0)
+  const repeatCompletions = db
+    .prepare(
+      `SELECT c.id AS completion_id, c.note, c.completed_at AS completion_at,
+              t.id AS task_id, t.title, t.visibility,
+              m.name AS member_name, m.color AS member_color, m.avatar AS member_avatar
+       FROM completions c
+       JOIN tasks t ON t.id = c.task_id
+       LEFT JOIN members m ON m.id = c.member_id
+       WHERE t.household_id = ? AND t.multi_per_day = 1 AND c.completed_at >= ?
+       ORDER BY c.completed_at DESC LIMIT 80`,
+    )
+    .all(session.household_id, startOfToday.toISOString())
+    .filter((row) => canSeeTask(session, { id: row.task_id, visibility: row.visibility }))
+    .map((row) => ({
+      id: row.completion_id,
+      taskId: row.task_id,
+      title: row.title,
+      memberId: row.member_id,
+      memberName: row.member_name || 'Alguien',
+      memberColor: row.member_color || '#64748B',
+      memberAvatar: row.member_avatar || '',
+      note: row.note || '',
+      completedAt: row.completion_at,
+    }))
 
   const today = dateKey()
   const dueToday = tasks.filter((t) => !t.isDone && (t.state === 'today' || t.state === 'overdue'))
@@ -406,8 +456,10 @@ function bootstrap(req) {
     tasks,
     shopping: items,
     shopSuggestions,
+    stores,
     expenses,
     activity,
+    repeatCompletions,
     stats,
     unread,
     summary: {
@@ -635,6 +687,8 @@ function readTaskInput(body, existing = null) {
   const intervalDays = Math.min(365, Math.max(1, Number(body.intervalDays) || 1))
   const weekdayRaw = Number(body.weekday)
   const weekday = Number.isInteger(weekdayRaw) && weekdayRaw >= 0 && weekdayRaw <= 6 ? weekdayRaw : -1
+  const allowNotes = body.allowNotes === true || body.allowNotes === 1 || body.allowNotes === '1'
+  const multiPerDay = body.multiPerDay === true || body.multiPerDay === 1 || body.multiPerDay === '1'
   let dueDate = validDate(body.dueDate) ? body.dueDate : existing?.due_date || dateKey()
   // Una tarea semanal con día fijo se coloca automáticamente en la próxima
   // fecha que cae en ese día de la semana.
@@ -643,7 +697,7 @@ function readTaskInput(body, existing = null) {
   }
   const assignedTo = clean(body.assignedTo, 80) || null
   const memberIds = Array.isArray(body.memberIds) ? [...new Set(body.memberIds.map(String))] : []
-  return { title, notes, category, visibility, recurrence, intervalDays, weekday, dueDate, assignedTo, memberIds }
+  return { title, notes, category, visibility, recurrence, intervalDays, weekday, allowNotes, multiPerDay, dueDate, assignedTo, memberIds }
 }
 
 app.post('/api/tasks', auth, (req, res) => {
@@ -662,8 +716,8 @@ app.post('/api/tasks', auth, (req, res) => {
   const id = uid()
   db.prepare(
     `INSERT INTO tasks (id, household_id, title, notes, category, visibility, recurrence, interval_days,
-      weekday, due_date, assigned_to, created_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      weekday, allow_notes, multi_per_day, due_date, assigned_to, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     req.household.id,
@@ -674,6 +728,8 @@ app.post('/api/tasks', auth, (req, res) => {
     input.recurrence,
     input.intervalDays,
     input.weekday,
+    input.allowNotes ? 1 : 0,
+    input.multiPerDay ? 1 : 0,
     input.dueDate,
     input.assignedTo,
     req.session.id,
@@ -726,7 +782,7 @@ app.patch('/api/tasks/:id', auth, (req, res) => {
 
   db.prepare(
     `UPDATE tasks SET title=?, notes=?, category=?, visibility=?, recurrence=?, interval_days=?,
-      weekday=?, due_date=?, assigned_to=?, archived=0 WHERE id=?`,
+      weekday=?, allow_notes=?, multi_per_day=?, due_date=?, assigned_to=?, archived=0 WHERE id=?`,
   ).run(
     input.title,
     input.notes,
@@ -735,6 +791,8 @@ app.patch('/api/tasks/:id', auth, (req, res) => {
     input.recurrence,
     input.intervalDays,
     input.weekday,
+    input.allowNotes ? 1 : 0,
+    input.multiPerDay ? 1 : 0,
     input.dueDate,
     assignedTo,
     task.id,
@@ -784,16 +842,21 @@ app.post('/api/tasks/:id/complete', auth, (req, res) => {
     return res.status(403).json({ error: 'Esta tarea no está disponible para tu perfil.' })
   }
   const today = dateKey()
-  if (task.recurrence === 'none' && task.completed_at) {
-    return res.status(409).json({ error: 'Esta tarea ya está completada.' })
-  }
-  if (task.recurrence !== 'none' && task.completed_at && dateKey(new Date(task.completed_at)) === today) {
-    return res.status(409).json({ error: 'Ya la completaste hoy. ¡Buen trabajo!' })
+  const note = cleanMultiline(req.body?.note, 300)
+  const multiPerDay = Boolean(task.multi_per_day)
+  if (!multiPerDay) {
+    if (task.recurrence === 'none' && task.completed_at) {
+      return res.status(409).json({ error: 'Esta tarea ya está completada.' })
+    }
+    if (task.recurrence !== 'none' && task.completed_at && dateKey(new Date(task.completed_at)) === today) {
+      return res.status(409).json({ error: 'Ya la completaste hoy. ¡Buen trabajo!' })
+    }
   }
 
   const prevDue = task.due_date || today
-  const nextDate =
-    task.recurrence === 'none'
+  const nextDate = multiPerDay
+    ? task.due_date
+    : task.recurrence === 'none'
       ? task.due_date
       : nextDue(prevDue < today ? today : prevDue, task.recurrence, task.interval_days, task.weekday)
 
@@ -804,8 +867,8 @@ app.post('/api/tasks/:id/complete', auth, (req, res) => {
     task.id,
   )
   db.prepare(
-    'INSERT INTO completions (id, task_id, member_id, completed_at, due_before) VALUES (?, ?, ?, ?, ?)',
-  ).run(uid(), task.id, req.session.id, nowIso(), prevDue)
+    'INSERT INTO completions (id, task_id, member_id, completed_at, due_before, note) VALUES (?, ?, ?, ?, ?, ?)',
+  ).run(uid(), task.id, req.session.id, nowIso(), prevDue, note)
 
   logActivity({
     householdId: req.household.id,
@@ -813,18 +876,18 @@ app.post('/api/tasks/:id/complete', auth, (req, res) => {
     type: 'task_completed',
     entityId: task.id,
     title: `completó «${task.title}»`,
-    detail: task.recurrence !== 'none' ? 'Tarea periódica' : '',
+    detail: note || (multiPerDay ? 'Registro repetible' : task.recurrence !== 'none' ? 'Tarea periódica' : ''),
   })
 
   const recipients = taskRecipients(task, req.session)
   notifyHouseholdMembers(recipients, {
     title: 'Tarea completada',
-    body: `${req.session.name} completó «${task.title}».`,
+    body: `${req.session.name} completó «${task.title}».${note ? ` Nota: ${note}` : ''}`,
     url: '/tareas',
     tag: `task-${task.id}-done`,
   })
   broadcast(req.household.id)
-  res.json({ ok: true, nextDue: nextDate })
+  res.json({ ok: true, nextDue: nextDate, repeat: multiPerDay })
 })
 
 app.post('/api/tasks/:id/undo', auth, (req, res) => {
@@ -839,11 +902,24 @@ app.post('/api/tasks/:id/undo', auth, (req, res) => {
     .prepare('SELECT * FROM completions WHERE task_id = ? ORDER BY completed_at DESC LIMIT 1')
     .get(task.id)
 
-  db.prepare('UPDATE tasks SET completed_by = NULL, completed_at = NULL, due_date = ? WHERE id = ?').run(
-    task.recurrence === 'none' ? task.due_date : last?.due_before || task.due_date || dateKey(),
-    task.id,
-  )
-  if (last) db.prepare('DELETE FROM completions WHERE id = ?').run(last.id)
+  if (task.multi_per_day) {
+    if (last) db.prepare('DELETE FROM completions WHERE id = ?').run(last.id)
+    const prev = db
+      .prepare('SELECT * FROM completions WHERE task_id = ? ORDER BY completed_at DESC LIMIT 1')
+      .get(task.id)
+    db.prepare('UPDATE tasks SET completed_by = ?, completed_at = ?, due_date = ? WHERE id = ?').run(
+      prev?.member_id || null,
+      prev?.completed_at || null,
+      task.due_date,
+      task.id,
+    )
+  } else {
+    db.prepare('UPDATE tasks SET completed_by = NULL, completed_at = NULL, due_date = ? WHERE id = ?').run(
+      task.recurrence === 'none' ? task.due_date : last?.due_before || task.due_date || dateKey(),
+      task.id,
+    )
+    if (last) db.prepare('DELETE FROM completions WHERE id = ?').run(last.id)
+  }
 
   logActivity({
     householdId: req.household.id,
@@ -867,13 +943,14 @@ app.post('/api/shopping', auth, (req, res) => {
   if (already) return res.status(409).json({ error: `«${name}» ya está en la lista.` })
   const quantity = clean(req.body.quantity, 30)
   const category = SHOP_CATEGORIES.has(req.body.category) ? req.body.category : 'otros'
+  const store = clean(req.body.store, 60)
   const note = clean(req.body.note, 160)
   const priority = req.body.priority ? 1 : 0
   const id = uid()
   db.prepare(
-    `INSERT INTO shopping_items (id, household_id, name, quantity, category, note, priority, added_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(id, req.household.id, name, quantity, category, note, priority, req.session.id, nowIso())
+    `INSERT INTO shopping_items (id, household_id, name, quantity, category, store, note, priority, added_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(id, req.household.id, name, quantity, category, store, note, priority, req.session.id, nowIso())
 
   logActivity({
     householdId: req.household.id,
@@ -898,16 +975,22 @@ app.post('/api/shopping', auth, (req, res) => {
 app.post('/api/shopping/bulk', auth, (req, res) => {
   const raw = Array.isArray(req.body?.items) ? req.body.items : Array.isArray(req.body?.names) ? req.body.names : []
   const seen = new Set()
-  const names = []
-  for (const item of raw) {
-    const value = clean(item, 90)
-    const key = value.toLowerCase()
-    if (!value || seen.has(key)) continue
+  const items = []
+  for (const entry of raw) {
+    const source = typeof entry === 'string' ? { name: entry } : entry || {}
+    const name = clean(source.name, 90)
+    const key = name.toLowerCase()
+    if (!name || seen.has(key)) continue
     seen.add(key)
-    names.push(value)
-    if (names.length >= 30) break
+    items.push({
+      name,
+      quantity: clean(source.quantity, 30),
+      category: SHOP_CATEGORIES.has(source.category) ? source.category : 'otros',
+      store: clean(source.store, 60),
+    })
+    if (items.length >= 30) break
   }
-  if (!names.length) return res.status(400).json({ error: 'Escribe al menos un producto.' })
+  if (!items.length) return res.status(400).json({ error: 'Escribe al menos un producto.' })
 
   // Evita duplicados con lo que ya está pendiente en la lista.
   const pendingNames = new Set(
@@ -916,36 +999,39 @@ app.post('/api/shopping/bulk', auth, (req, res) => {
       .all(req.household.id)
       .map((row) => row.name),
   )
-  const newNames = names.filter((name) => !pendingNames.has(name.toLowerCase()))
-  if (!newNames.length) {
+  const newItems = items.filter((item) => !pendingNames.has(item.name.toLowerCase()))
+  if (!newItems.length) {
     return res.status(409).json({ error: 'Esos productos ya están en la lista.' })
   }
 
   const insert = db.prepare(
-    `INSERT INTO shopping_items (id, household_id, name, quantity, category, note, priority, added_by, created_at)
-     VALUES (?, ?, ?, '', 'otros', '', 0, ?, ?)`,
+    `INSERT INTO shopping_items (id, household_id, name, quantity, category, store, note, priority, added_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, '', 0, ?, ?)`,
   )
   const now = nowIso()
-  for (const name of newNames) insert.run(uid(), req.household.id, name, req.session.id, now)
+  for (const item of newItems) {
+    insert.run(uid(), req.household.id, item.name, item.quantity, item.category, item.store, req.session.id, now)
+  }
 
+  const names = newItems.map((item) => item.name)
   logActivity({
     householdId: req.household.id,
     memberId: req.session.id,
     type: 'item_added',
-    title: `añadió ${newNames.length} producto(s) a la compra`,
-    detail: newNames.slice(0, 3).join(', ') + (newNames.length > 3 ? '…' : ''),
+    title: `añadió ${newItems.length} producto(s) a la compra`,
+    detail: names.slice(0, 3).join(', ') + (names.length > 3 ? '…' : ''),
   })
   const recipients = householdMembers(req.household.id)
     .map((m) => m.id)
     .filter((id2) => id2 !== req.session.id)
   notifyHouseholdMembers(recipients, {
     title: 'Añadido a la lista',
-    body: `${req.session.name} añadió ${newNames.length} producto(s): ${newNames.slice(0, 3).join(', ')}${newNames.length > 3 ? '…' : ''}.`,
+    body: `${req.session.name} añadió ${newItems.length} producto(s): ${names.slice(0, 3).join(', ')}${names.length > 3 ? '…' : ''}.`,
     url: '/compras',
     tag: `shop-bulk-${Date.now()}`,
   })
   broadcast(req.household.id)
-  res.status(201).json({ ok: true, count: newNames.length, skipped: names.length - newNames.length })
+  res.status(201).json({ ok: true, count: newItems.length, skipped: items.length - newItems.length })
 })
 
 app.patch('/api/shopping/:id', auth, (req, res) => {
@@ -956,12 +1042,14 @@ app.patch('/api/shopping/:id', auth, (req, res) => {
   const name = clean(req.body.name, 90) || item.name
   const quantity = req.body.quantity !== undefined ? clean(req.body.quantity, 30) : item.quantity
   const category = SHOP_CATEGORIES.has(req.body.category) ? req.body.category : item.category
+  const store = req.body.store !== undefined ? clean(req.body.store, 60) : item.store
   const note = req.body.note !== undefined ? clean(req.body.note, 160) : item.note
   const priority = req.body.priority !== undefined ? (req.body.priority ? 1 : 0) : item.priority
-  db.prepare('UPDATE shopping_items SET name=?, quantity=?, category=?, note=?, priority=? WHERE id=?').run(
+  db.prepare('UPDATE shopping_items SET name=?, quantity=?, category=?, store=?, note=?, priority=? WHERE id=?').run(
     name,
     quantity,
     category,
+    store,
     note,
     priority,
     item.id,

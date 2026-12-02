@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   recurrence TEXT NOT NULL DEFAULT 'none',
   interval_days INTEGER NOT NULL DEFAULT 1,
   weekday INTEGER NOT NULL DEFAULT -1,
+  allow_notes INTEGER NOT NULL DEFAULT 0,
+  multi_per_day INTEGER NOT NULL DEFAULT 0,
   due_date TEXT,
   assigned_to TEXT,
   created_by TEXT NOT NULL,
@@ -69,7 +71,8 @@ CREATE TABLE IF NOT EXISTS completions (
   task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
   member_id TEXT NOT NULL,
   completed_at TEXT NOT NULL,
-  due_before TEXT
+  due_before TEXT,
+  note TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS shopping_items (
@@ -78,6 +81,7 @@ CREATE TABLE IF NOT EXISTS shopping_items (
   name TEXT NOT NULL,
   quantity TEXT NOT NULL DEFAULT '',
   category TEXT NOT NULL DEFAULT 'otros',
+  store TEXT NOT NULL DEFAULT '',
   note TEXT NOT NULL DEFAULT '',
   priority INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'pending',
@@ -148,6 +152,33 @@ try {
   db.exec('ALTER TABLE tasks ADD COLUMN weekday INTEGER NOT NULL DEFAULT -1')
 } catch {
   /* la columna ya existe */
+}
+try {
+  db.exec('ALTER TABLE tasks ADD COLUMN allow_notes INTEGER NOT NULL DEFAULT 0')
+} catch {
+  /* la columna ya existe */
+}
+try {
+  db.exec('ALTER TABLE tasks ADD COLUMN multi_per_day INTEGER NOT NULL DEFAULT 0')
+} catch {
+  /* la columna ya existe */
+}
+try {
+  db.exec("ALTER TABLE completions ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+} catch {
+  /* la columna ya existe */
+}
+try {
+  db.exec("ALTER TABLE shopping_items ADD COLUMN store TEXT NOT NULL DEFAULT ''")
+} catch {
+  /* la columna ya existe */
+}
+
+// La tarea de ejemplo del bebé queda como registro repetible con anotaciones.
+try {
+  db.prepare("UPDATE tasks SET multi_per_day = 1, allow_notes = 1 WHERE id = 't_bebe'").run()
+} catch {
+  /* base de datos sin tareas todavía */
 }
 
 // Avatares por defecto para los perfiles de demostración creados antes de
@@ -302,8 +333,8 @@ export function addStarterContent(householdId, adminId) {
     ).run(uid(), householdId, item.title, item.notes, item.category, item.recurrence, item.due, adminId, nowIso())
   }
   db.prepare(
-    `INSERT INTO shopping_items (id, household_id, name, quantity, category, added_by, created_at)
-     VALUES (?, ?, 'Leche', '1 L', 'lacteos', ?, ?)`,
+    `INSERT INTO shopping_items (id, household_id, name, quantity, category, store, added_by, created_at)
+     VALUES (?, ?, 'Leche', '1 L', 'lacteos', 'Mercadona', ?, ?)`,
   ).run(uid(), householdId, adminId, nowIso())
 }
 
@@ -348,6 +379,8 @@ export function ensureDemo() {
       visibility: 'selected',
       members: ['m_papa', 'm_mama'],
       recurrence: 'none',
+      multiPerDay: 1,
+      allowNotes: 1,
       due: today,
       assigned: 'm_papa',
     },
@@ -446,9 +479,9 @@ export function ensureDemo() {
       : null
     const due = completedAt && t.completedBy ? nextDue(t.due, t.recurrence, t.intervalDays) : t.due
     db.prepare(
-      `INSERT INTO tasks (id, household_id, title, notes, category, visibility, recurrence, interval_days, due_date,
-        assigned_to, created_by, completed_by, completed_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'm_mama', ?, ?, ?)`,
+      `INSERT INTO tasks (id, household_id, title, notes, category, visibility, recurrence, interval_days, allow_notes,
+        multi_per_day, due_date, assigned_to, created_by, completed_by, completed_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'm_mama', ?, ?, ?)`,
     ).run(
       t.id,
       householdId,
@@ -458,6 +491,8 @@ export function ensureDemo() {
       t.visibility,
       t.recurrence,
       t.intervalDays || 1,
+      t.allowNotes ? 1 : 0,
+      t.multiPerDay ? 1 : 0,
       due,
       t.assigned || null,
       completedAt ? t.completedBy : null,
@@ -485,21 +520,21 @@ export function ensureDemo() {
   }
 
   const items = [
-    { id: 's_leche', name: 'Leche entera', quantity: '2 L', category: 'lacteos', added: 'm_mama', priority: 1 },
-    { id: 's_pan', name: 'Pan integral', quantity: '1 barra', category: 'panaderia', added: 'm_abuela' },
-    { id: 's_panales', name: 'Pañales talla M', quantity: '1 paquete', category: 'bebe', added: 'm_papa', priority: 1 },
-    { id: 's_platanos', name: 'Plátanos', quantity: '6', category: 'frutas', added: 'm_sofia' },
-    { id: 's_detergente', name: 'Detergente', quantity: '1', category: 'limpieza', added: 'm_tio' },
-    { id: 's_yogur', name: 'Yogures naturales', quantity: '4', category: 'lacteos', added: 'm_mama' },
-    { id: 's_tomates', name: 'Tomates', quantity: '1 kg', category: 'verduras', added: 'm_abuela', priority: 1 },
+    { id: 's_leche', name: 'Leche entera', quantity: '2 L', category: 'lacteos', store: 'Mercadona', added: 'm_mama', priority: 1 },
+    { id: 's_pan', name: 'Pan integral', quantity: '1 barra', category: 'panaderia', store: 'Mercadona', added: 'm_abuela' },
+    { id: 's_panales', name: 'Pañales talla M', quantity: '1 paquete', category: 'bebe', store: 'Día', added: 'm_papa', priority: 1 },
+    { id: 's_platanos', name: 'Plátanos', quantity: '6', category: 'frutas', store: 'Aldi', added: 'm_sofia' },
+    { id: 's_detergente', name: 'Detergente', quantity: '1', category: 'limpieza', store: 'Día', added: 'm_tio' },
+    { id: 's_yogur', name: 'Yogures naturales', quantity: '4', category: 'lacteos', store: 'Mercadona', added: 'm_mama' },
+    { id: 's_tomates', name: 'Tomates', quantity: '1 kg', category: 'verduras', store: 'Mercadona', added: 'm_abuela', priority: 1 },
   ]
 
   for (const item of items) {
     const created = new Date(Date.now() - 26 * 3600_000).toISOString()
     db.prepare(
-      `INSERT INTO shopping_items (id, household_id, name, quantity, category, priority, added_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(item.id, householdId, item.name, item.quantity, item.category, item.priority || 0, item.added, created)
+      `INSERT INTO shopping_items (id, household_id, name, quantity, category, store, priority, added_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(item.id, householdId, item.name, item.quantity, item.category, item.store || '', item.priority || 0, item.added, created)
   }
 
   const boughtAt = new Date(Date.now() - 5 * 3600_000).toISOString()

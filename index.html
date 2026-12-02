@@ -159,7 +159,7 @@
       <section id="viewContainer" class="space-y-4 pb-6"></section>
     </main>
 
-    <div class="fixed bottom-5 right-5 z-30">
+    <div id="fabHost" class="fixed bottom-5 right-5 z-30">
       <button onclick="openCreateModal()" class="pointer-events-auto w-14 h-14 rounded-2xl bg-slate-900 text-white shadow-xl flex items-center justify-center active:scale-95 transition">＋</button>
     </div>
   </div>
@@ -265,6 +265,9 @@
     let TOKEN = localStorage.getItem(TOKEN_KEY)
     let DATA = null
     let currentTab = 'compras'
+    let storeFilter = 'all'
+    let shoppingDraft = []
+    let completionTaskId = null
     let deferredInstallPrompt = null
 
     async function api(path, { method = 'GET', body } = {}) {
@@ -526,6 +529,15 @@
         if (t === currentTab) el.classList.add('border-slate-900', 'shadow-md')
         else el.classList.remove('border-slate-900', 'shadow-md')
       })
+      updateFab()
+    }
+
+    // El botón flotante solo aparece donde aporta: tareas y facturas. En compras
+    // se añade desde la barra de la lista y en actividad no se crea nada.
+    function updateFab() {
+      const host = document.getElementById('fabHost')
+      if (!host) return
+      host.classList.toggle('hidden', !(currentTab === 'tareas' || currentTab === 'gastos'))
     }
 
     function switchTab(tab) {
@@ -560,48 +572,93 @@
     // =========================================================
     // 5. VISTA COMPRAS
     // =========================================================
+    function storeLabel(store) { return store || 'Sin tienda' }
+    function knownStores() {
+      const values = [...(DATA.stores || []), ...DATA.shopping.map((i) => i.store).filter(Boolean)]
+      return [...new Set(values)].sort((a, b) => a.localeCompare(b, 'es'))
+    }
+    function filterByStore(list) {
+      if (storeFilter === 'all') return list
+      if (storeFilter === '__none') return list.filter((i) => !i.store)
+      return list.filter((i) => (i.store || '') === storeFilter)
+    }
+    function setStoreFilter(value) {
+      storeFilter = value
+      renderView()
+    }
+
     function renderShopping() {
       const items = DATA.shopping
-      const pending = items.filter((i) => i.status === 'pending')
-      const done = items.filter((i) => i.status === 'bought')
+      const pending = filterByStore(items.filter((i) => i.status === 'pending'))
+      const done = filterByStore(items.filter((i) => i.status === 'bought'))
       const suggestions = availableSuggestions()
       const frequent = frequentSuggestions()
+      const stores = knownStores()
+      const groups = []
+      for (const item of pending) {
+        const key = item.store || ''
+        const group = groups.find((g) => g.store === key)
+        if (group) group.items.push(item)
+        else groups.push({ store: key, items: [item] })
+      }
       return `
         <div class="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-3">
-          <div class="flex items-center justify-between">
-            <h2 class="font-extrabold text-slate-900 text-base">Lista de Compras</h2>
-            <span class="text-xs font-semibold text-slate-400">Toca para marcar</span>
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="font-extrabold text-slate-900 text-base shrink-0">Lista de Compras</h2>
+            <select onchange="setStoreFilter(this.value)" class="min-w-0 max-w-[58%] bg-slate-100 rounded-xl px-2.5 py-1.5 text-xs font-bold text-slate-600">
+              <option value="all" ${storeFilter === 'all' ? 'selected' : ''}>🏬 Todas las tiendas</option>
+              ${stores.map((s) => `<option value="${esc(s)}" ${storeFilter === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}
+              <option value="__none" ${storeFilter === '__none' ? 'selected' : ''}>Sin tienda</option>
+            </select>
           </div>
-          <form onsubmit="quickAddShopping(event)" class="flex gap-2">
-            <input id="quickShopInput" type="text" list="shopSuggestionsList" autocomplete="off" placeholder="Ej. Leche, pan, huevos…" class="flex-1 bg-slate-100 rounded-2xl px-3.5 py-2.5 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+          <form onsubmit="addDraftProduct(event)" class="flex gap-2">
+            <input id="quickShopInput" type="text" list="shopSuggestionsList" autocomplete="off" placeholder="Escribe un producto y pulsa Enter…" class="flex-1 min-w-0 bg-slate-100 rounded-2xl px-3.5 py-2.5 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500" />
             <button type="submit" class="px-4 py-2.5 rounded-2xl bg-emerald-600 text-white font-bold text-sm active:scale-95">Añadir</button>
           </form>
-          <p class="text-[11px] text-slate-400 -mt-1">Separa varios productos con comas para añadirlos de una vez.</p>
+          <p class="text-[11px] text-slate-400 -mt-1">Cada producto se suma a la lista de abajo. Al terminar, revísalos y completa tienda y categoría.</p>
           <datalist id="shopSuggestionsList">
             ${suggestions.map((s) => `<option value="${esc(s.name)}"></option>`).join('')}
           </datalist>
           ${frequent.length ? `
             <div class="flex flex-wrap items-center gap-1.5">
-              <span class="text-[11px] font-bold text-slate-400">Frecuentes:</span>
+              <span class="text-[11px] font-bold text-slate-400">Sugerencias:</span>
               ${frequent.map((s, i) => `<button onclick="addSuggested(${i})" class="text-[11px] font-bold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-100 active:scale-95">+ ${esc(s.name)}</button>`).join('')}
             </div>
           ` : ''}
-          <div class="space-y-2 pt-1">
+          ${shoppingDraft.length ? `
+            <div class="p-3 rounded-2xl bg-emerald-50 border border-emerald-100 space-y-2">
+              <div class="flex items-center justify-between">
+                <p class="text-xs font-extrabold text-emerald-800">Por añadir (${shoppingDraft.length})</p>
+                <button onclick="clearShoppingDraft()" class="text-[11px] font-bold text-emerald-700">Vaciar</button>
+              </div>
+              <div class="flex flex-wrap gap-1.5">
+                ${shoppingDraft.map((name, i) => `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white border border-emerald-200 text-xs font-bold text-emerald-800">${esc(name)}<button onclick="removeDraftProduct(${i})" class="text-emerald-500 font-black px-0.5">×</button></span>`).join('')}
+              </div>
+              <button onclick="openShoppingReview()" class="w-full py-2.5 rounded-xl bg-emerald-600 text-white font-extrabold text-sm active:scale-[0.99]">Revisar y añadir ${shoppingDraft.length} producto(s)</button>
+            </div>
+          ` : ''}
+          <div class="space-y-3 pt-1">
             ${pending.length === 0 ? '<p class="text-sm text-slate-400 text-center py-4">No falta nada por comprar 🎉</p>' : ''}
-            ${pending.map((i) => `
-              <div onclick="toggleShopping('${i.id}')" class="tap-card flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 border border-slate-200/70 cursor-pointer">
-                <div class="flex items-center gap-3">
-                  <div class="w-6 h-6 rounded-full border-2 border-emerald-500 flex items-center justify-center shrink-0"></div>
-                  <div>
-                    <p class="font-bold text-sm text-slate-900">${esc(i.name)}</p>
-                    <div class="flex items-center gap-2 mt-0.5">
-                      ${i.quantity ? `<span class="text-xs text-slate-500">${esc(i.quantity)}</span>` : ''}
-                      ${i.category !== 'otros' ? `<span class="text-xs text-slate-400">${esc(SHOP_LABEL[i.category] || i.category)}</span>` : ''}
-                      ${i.priority ? '<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-700">Urgente</span>' : ''}
+            ${groups.map((group) => `
+              <div class="space-y-2">
+                ${storeFilter === 'all' ? `<div class="flex items-center gap-2 pt-1"><span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">🏬 ${esc(storeLabel(group.store))}</span><span class="h-px flex-1 bg-slate-100"></span></div>` : ''}
+                ${group.items.map((i) => `
+                  <div onclick="toggleShopping('${i.id}')" class="tap-card flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 border border-slate-200/70 cursor-pointer">
+                    <div class="flex items-center gap-3 min-w-0">
+                      <div class="w-6 h-6 rounded-full border-2 border-emerald-500 flex items-center justify-center shrink-0"></div>
+                      <div class="min-w-0">
+                        <p class="font-bold text-sm text-slate-900 truncate">${esc(i.name)}</p>
+                        <div class="flex flex-wrap items-center gap-1.5 mt-0.5">
+                          ${i.quantity ? `<span class="text-xs text-slate-500">${esc(i.quantity)}</span>` : ''}
+                          ${i.category !== 'otros' ? `<span class="text-xs text-slate-400">${esc(SHOP_LABEL[i.category] || i.category)}</span>` : ''}
+                          ${i.store ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-600">🏬 ${esc(i.store)}</span>` : ''}
+                          ${i.priority ? '<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-700">Urgente</span>' : ''}
+                        </div>
+                      </div>
                     </div>
+                    <button onclick="event.stopPropagation(); removeShopping('${i.id}')" class="text-slate-300 hover:text-rose-500 px-2 text-lg shrink-0">×</button>
                   </div>
-                </div>
-                <button onclick="event.stopPropagation(); removeShopping('${i.id}')" class="text-slate-300 hover:text-rose-500 px-2 text-lg">×</button>
+                `).join('')}
               </div>
             `).join('')}
           </div>
@@ -610,10 +667,10 @@
               <p class="text-xs font-bold uppercase tracking-wider text-slate-400">Comprado recientemente</p>
               ${done.map((i) => `
                 <div onclick="undoShopping('${i.id}')" class="flex items-center justify-between p-3 rounded-2xl bg-emerald-50/50 border border-emerald-100 cursor-pointer">
-                  <div class="flex items-center gap-3">
+                  <div class="flex items-center gap-3 min-w-0">
                     <div class="w-6 h-6 rounded-full bg-emerald-500 text-white flex items-center justify-center text-xs font-bold shrink-0">✓</div>
-                    <div>
-                      <p class="font-semibold text-sm text-slate-500 line-through">${esc(i.name)}</p>
+                    <div class="min-w-0">
+                      <p class="font-semibold text-sm text-slate-500 line-through truncate">${esc(i.name)}</p>
                       <p class="text-[11px] font-bold text-emerald-700">Comprado por ${esc(memberById(i.boughtBy)?.name || 'alguien')} · ${relTime(i.boughtAt)}</p>
                     </div>
                   </div>
@@ -633,31 +690,111 @@
       return availableSuggestions().slice(0, 8)
     }
 
-    async function quickAddShopping(e) {
+    // Cada producto se acumula como «chip» antes de guardarse, para poder
+    // revisar tienda y categoría de todos a la vez en una sola hoja.
+    function addDraftProduct(e) {
       e.preventDefault()
       const input = $('#quickShopInput')
-      const names = [...new Set(input.value.split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean))]
-      if (!names.length) return
-      try {
-        if (names.length === 1) {
-          await api('/shopping', { method: 'POST', body: { name: names[0], category: 'otros' } })
-          toast('Añadido a la compra.', 'ok')
-        } else {
-          const result = await api('/shopping/bulk', { method: 'POST', body: { items: names } })
-          toast(`Añadidos ${result.count} productos${result.skipped ? ` (${result.skipped} ya estaban)` : ''}.`, 'ok')
-        }
+      const name = input.value.trim()
+      if (!name) return
+      const key = name.toLowerCase()
+      const pending = new Set(DATA.shopping.filter((i) => i.status === 'pending').map((i) => i.name.toLowerCase()))
+      if (pending.has(key) || shoppingDraft.some((n) => n.toLowerCase() === key)) {
         input.value = ''
-        await loadData()
-      } catch (err) { toast(err.message, 'error') }
+        renderView()
+        return toast('Ese producto ya está en la lista.', 'error')
+      }
+      shoppingDraft.push(name)
+      input.value = ''
+      renderView()
+      const field = $('#quickShopInput')
+      if (field) field.focus()
     }
 
-    async function addSuggested(index) {
+    function removeDraftProduct(index) {
+      shoppingDraft.splice(index, 1)
+      renderView()
+    }
+
+    function clearShoppingDraft() {
+      shoppingDraft = []
+      renderView()
+    }
+
+    function addSuggested(index) {
       const s = frequentSuggestions()[index]
       if (!s) return
+      const pending = new Set(DATA.shopping.filter((i) => i.status === 'pending').map((i) => i.name.toLowerCase()))
+      if (pending.has(s.name.toLowerCase()) || shoppingDraft.some((n) => n.toLowerCase() === s.name.toLowerCase())) {
+        return toast('Ese producto ya está en la lista.', 'error')
+      }
+      shoppingDraft.push(s.name)
+      renderView()
+    }
+
+    function suggestionFor(name) {
+      return (DATA.shopSuggestions || []).find((s) => s.name.toLowerCase() === String(name).toLowerCase()) || null
+    }
+
+    function openShoppingReview() {
+      if (!shoppingDraft.length) return
+      const stores = knownStores()
+      $('#modalBody').innerHTML = `
+        <div class="space-y-3">
+          <p class="text-xs text-slate-500">Completa lo que falte. Puedes dejarlo en blanco y cambiarlo más tarde.</p>
+          <div class="space-y-2.5">
+            ${shoppingDraft.map((name, i) => {
+              const s = suggestionFor(name) || {}
+              return `
+                <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200/70 space-y-2">
+                  <div class="flex items-center justify-between gap-2">
+                    <p class="font-extrabold text-sm text-slate-900 min-w-0 truncate">${esc(name)}</p>
+                    <button type="button" onclick="removeShoppingReviewItem(${i})" class="text-slate-400 text-lg shrink-0">×</button>
+                  </div>
+                  <div class="grid grid-cols-2 gap-2">
+                    <label class="block text-[11px] font-bold text-slate-500">Cantidad
+                      <input id="reviewQty-${i}" type="text" value="${esc(s.quantity || '')}" placeholder="Ej. 2 L" class="mt-0.5 w-full bg-white border border-slate-200 rounded-xl px-2.5 py-2 text-xs font-semibold" />
+                    </label>
+                    <label class="block text-[11px] font-bold text-slate-500">Categoría
+                      <select id="reviewCat-${i}" class="mt-0.5 w-full bg-white border border-slate-200 rounded-xl px-2 py-2 text-xs font-semibold">
+                        ${Object.entries(SHOP_LABEL).map(([k, v]) => `<option value="${k}" ${(s.category || 'otros') === k ? 'selected' : ''}>${v}</option>`).join('')}
+                      </select>
+                    </label>
+                  </div>
+                  <label class="block text-[11px] font-bold text-slate-500">Tienda
+                    <input id="reviewStore-${i}" type="text" list="reviewStores" value="${esc(s.store || '')}" placeholder="Ej. Mercadona, Día, Aldi…" class="mt-0.5 w-full bg-white border border-slate-200 rounded-xl px-2.5 py-2 text-xs font-semibold" />
+                  </label>
+                </div>
+              `
+            }).join('')}
+          </div>
+          <datalist id="reviewStores">${stores.map((s) => `<option value="${esc(s)}"></option>`).join('')}</datalist>
+          <button onclick="submitShoppingReview()" class="w-full py-3.5 rounded-2xl bg-emerald-600 text-white font-extrabold text-sm active:scale-[0.98]">Añadir ${shoppingDraft.length} producto(s) a la lista</button>
+        </div>
+      `
+      openModal('Revisar compra')
+    }
+
+    function removeShoppingReviewItem(index) {
+      shoppingDraft.splice(index, 1)
+      if (!shoppingDraft.length) { closeModal(); renderView(); return }
+      openShoppingReview()
+    }
+
+    async function submitShoppingReview() {
+      const items = shoppingDraft.map((name, i) => ({
+        name,
+        quantity: ($('#reviewQty-' + i)?.value || '').trim(),
+        category: $('#reviewCat-' + i)?.value || 'otros',
+        store: ($('#reviewStore-' + i)?.value || '').trim(),
+      }))
+      if (!items.length) return
       try {
-        await api('/shopping', { method: 'POST', body: { name: s.name, quantity: s.quantity || '', category: s.category || 'otros' } })
+        const result = await api('/shopping/bulk', { method: 'POST', body: { items } })
+        shoppingDraft = []
+        closeModal()
         await loadData()
-        toast(`«${s.name}» añadido.`, 'ok')
+        toast(`Añadidos ${result.count} producto(s)${result.skipped ? ` (${result.skipped} ya estaban)` : ''}.`, 'ok')
       } catch (err) { toast(err.message, 'error') }
     }
 
@@ -694,7 +831,7 @@
         <div class="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-3">
           <div class="flex items-center justify-between">
             <h2 class="font-extrabold text-slate-900 text-base">Tareas del Hogar</h2>
-            <button onclick="openCreateModal('task')" class="text-xs font-bold px-3 py-1.5 rounded-xl bg-blue-50 text-blue-700">+ Nueva tarea</button>
+            <span class="text-[11px] font-semibold text-slate-400">Toca para completar</span>
           </div>
           <div class="space-y-2.5">
             ${pending.length === 0 ? '<p class="text-sm text-slate-400 text-center py-4">No hay tareas pendientes 👏</p>' : ''}
@@ -713,18 +850,23 @@
     function taskRow(t) {
       const periodic = t.recurrence !== 'none'
       const who = memberById(t.completedBy)
+      const repeat = Boolean(t.multiPerDay)
+      const count = Number(t.completionsToday) || 0
       return `
-        <div onclick="${t.isDone ? "undoTask('" + t.id + "')" : "toggleTask('" + t.id + "')"}"
+        <div onclick="handleTaskTap('${t.id}')"
           class="${t.isDone ? 'flex items-center justify-between p-3 rounded-2xl bg-blue-50/50 border border-blue-100' : 'tap-card flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 border border-slate-200/70 cursor-pointer'}">
-          <div class="flex items-center gap-3 ${t.isDone ? 'cursor-pointer flex-1' : ''}">
+          <div class="flex items-center gap-3 ${t.isDone ? 'cursor-pointer flex-1' : ''} min-w-0">
             <div class="w-6 h-6 ${t.isDone ? 'rounded-lg bg-blue-600 text-white' : 'rounded-lg border-2 border-blue-500'} flex items-center justify-center text-xs font-bold shrink-0">${t.isDone ? '✓' : ''}</div>
-            <div>
+            <div class="min-w-0">
               <p class="${t.isDone ? 'font-semibold text-sm text-slate-600' : 'font-bold text-sm text-slate-900'} ${t.isDone && !periodic ? 'line-through' : ''}">${esc(t.title)}</p>
+              ${t.lastNote ? `<p class="text-[11px] font-semibold text-slate-500 mt-0.5 truncate">📝 ${esc(t.lastNote)}</p>` : ''}
               <div class="flex flex-wrap items-center gap-1.5 mt-1">
+                ${repeat ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">🔁 Repetible · hoy ${count}</span>` : ''}
                 <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${periodic ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-200 text-slate-700'}">${periodic ? '🔄 ' + (REC_LABEL[t.recurrence] || t.recurrence) + (t.recurrence === 'weekly' && Number.isInteger(t.weekday) && t.weekday >= 0 ? ' · ' + WEEKDAYS[t.weekday] : '') : '📌 Eventual'}</span>
                 <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-500">${esc(CAT_LABEL[t.category] || t.category)}</span>
                 ${t.assignedTo ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-100 text-blue-700">👤 ${esc((memberById(t.assignedTo) || {}).name || 'Asignada')}${t.assignedTo === DATA.me.id ? ' (tú)' : ''}</span>` : ''}
-                ${!t.isDone && t.dueDate ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${t.state === 'overdue' ? 'bg-rose-100 text-rose-700' : 'bg-slate-100 text-slate-600'}">📅 ${esc(shortDate(t.dueDate))}</span>` : ''}
+                ${t.allowNotes ? '<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-700">📝 Con anotación</span>' : ''}
+                ${!t.isDone && !repeat && t.dueDate ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${t.state === 'overdue' ? 'bg-rose-100 text-rose-700' : 'bg-slate-100 text-slate-600'}">📅 ${esc(shortDate(t.dueDate))}</span>` : ''}
                 ${t.visibility === 'selected' ? '<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">🔒 Privada</span>' : ''}
                 ${t.isDone && who ? `<span class="text-[11px] font-bold text-blue-700">${esc(who.name)} · ${relTime(t.completedAt)}</span>` : ''}
               </div>
@@ -733,6 +875,56 @@
           <button onclick="event.stopPropagation(); openEditTask('${t.id}')" class="text-slate-300 hover:text-slate-600 px-2 text-lg">✎</button>
         </div>
       `
+    }
+
+    function handleTaskTap(id) {
+      const t = DATA.tasks.find((x) => x.id === id)
+      if (!t) return
+      if (t.isDone) return undoTask(id)
+      if (t.allowNotes) return openCompletionModal(id)
+      return completeTaskNow(id, '')
+    }
+
+    async function completeTaskNow(id, note) {
+      try {
+        await api('/tasks/' + id + '/complete', { method: 'POST', body: { note: note || '' } })
+        await loadData()
+      } catch (err) { toast(err.message, 'error') }
+    }
+
+    function openCompletionModal(id) {
+      const t = DATA.tasks.find((x) => x.id === id)
+      if (!t) return
+      completionTaskId = id
+      const isBaby = /pañal|bebé|bebe|diaper/i.test(t.title)
+      $('#modalBody').innerHTML = `
+        <div class="space-y-3">
+          <p class="text-sm font-semibold text-slate-700">¿Quieres anotar algo de «${esc(t.title)}»?</p>
+          ${isBaby ? `
+            <div class="flex flex-wrap gap-2">
+              ${['Mojado', 'Sucio', 'Ambos'].map((label) => `<button type="button" onclick="setCompletionNote('${label}')" class="px-3 py-2 rounded-xl bg-purple-50 text-purple-700 border border-purple-200 text-xs font-extrabold active:scale-95">${label}</button>`).join('')}
+            </div>
+          ` : ''}
+          <textarea id="completionNote" rows="2" placeholder="Ej. mojado, sucio, observaciones…" class="w-full bg-slate-100 rounded-2xl px-3.5 py-3 text-sm font-medium"></textarea>
+          <button onclick="submitCompletion(false)" class="w-full py-3.5 rounded-2xl bg-slate-900 text-white font-extrabold text-sm active:scale-[0.98]">Guardar y completar</button>
+          <button onclick="submitCompletion(true)" class="w-full py-2.5 text-slate-500 font-bold text-sm">Completar sin nota</button>
+        </div>
+      `
+      openModal('Anotación')
+    }
+
+    function setCompletionNote(text) {
+      const field = $('#completionNote')
+      if (field) field.value = text
+    }
+
+    async function submitCompletion(skip) {
+      const id = completionTaskId
+      if (!id) return
+      const note = skip ? '' : ($('#completionNote')?.value || '').trim()
+      completionTaskId = null
+      closeModal()
+      await completeTaskNow(id, note)
     }
 
     async function toggleTask(id) {
@@ -753,7 +945,7 @@
         <div class="space-y-3">
           <div class="flex items-center justify-between px-1">
             <h2 class="font-extrabold text-slate-900 text-base">Facturas y Gastos Divididos</h2>
-            <button onclick="openExpenseModal()" class="text-xs font-bold px-3 py-1.5 rounded-xl bg-amber-500 text-white shadow-sm active:scale-95">+ Nuevo gasto</button>
+            <span class="text-[11px] font-semibold text-slate-400">Usa el botón ＋</span>
           </div>
           ${list.length === 0 ? '<div class="bg-white rounded-3xl p-6 text-center text-sm text-slate-400">No hay gastos registrados</div>' : ''}
           ${list.map((exp) => expenseCard(exp)).join('')}
@@ -832,9 +1024,27 @@
     // =========================================================
     function renderActivity() {
       const logs = DATA.activity
+      const repeats = DATA.repeatCompletions || []
       return `
         <div class="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-3">
           <h2 class="font-extrabold text-slate-900 text-base">Historial de Actividad</h2>
+          ${repeats.length ? `
+            <div class="p-3 rounded-2xl bg-emerald-50 border border-emerald-100 space-y-2">
+              <div class="flex items-center justify-between">
+                <p class="text-xs font-extrabold uppercase tracking-wider text-emerald-700">🔁 Registros de hoy</p>
+                <span class="text-[11px] font-bold text-emerald-700">${repeats.length}</span>
+              </div>
+              ${repeats.map((r) => `
+                <div class="flex items-center gap-2.5 p-2 rounded-xl bg-white/80">
+                  ${avatar({ name: r.memberName, color: r.memberColor, avatar: r.memberAvatar }, 26)}
+                  <div class="flex-1 min-w-0">
+                    <p class="text-xs font-bold text-slate-800 truncate">${esc(r.title)}${r.note ? ` · <span class="font-semibold text-slate-500">${esc(r.note)}</span>` : ''}</p>
+                    <p class="text-[10px] font-semibold text-slate-400">${esc(r.memberName)} · ${relTime(r.completedAt)}</p>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
           ${logs.length === 0 ? '<p class="text-sm text-slate-400 text-center py-6">Aún no hay movimientos registrados.</p>' : ''}
           <div class="space-y-2.5">
             ${logs.map((log) => `
@@ -860,44 +1070,13 @@
     function closeModal() { $('#modalOverlay').classList.add('hidden'); $('#modalOverlay').classList.remove('flex'); draft = null }
 
     function openCreateModal(forcedType) {
-      const type = forcedType || (currentTab === 'gastos' ? 'expense' : currentTab === 'tareas' ? 'task' : 'shopping')
+      const type = forcedType || (currentTab === 'gastos' ? 'expense' : 'task')
       if (type === 'expense') return openExpenseModal()
-      if (type === 'task') return openTaskModal()
-      openShoppingModal()
+      return openTaskModal()
     }
 
     // ---- Compra ----
-    function openShoppingModal() {
-      draft = { name: '', quantity: '', category: 'otros', note: '', priority: false }
-      $('#modalBody').innerHTML = `
-        <div class="space-y-3">
-          <label class="block text-xs font-bold text-slate-600">Producto
-            <input id="shopName" type="text" list="shopSuggestionsListModal" autocomplete="off" placeholder="Ej. Aceite de oliva" class="mt-1 w-full bg-slate-100 rounded-2xl px-3.5 py-3 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-slate-900" />
-          </label>
-          <datalist id="shopSuggestionsListModal">${availableSuggestions().map((s) => `<option value="${esc(s.name)}"></option>`).join('')}</datalist>
-          <div class="grid grid-cols-2 gap-2.5">
-            <label class="block text-xs font-bold text-slate-600">Cantidad (opcional)
-              <input id="shopQty" type="text" placeholder="Ej. 2 botellas" class="mt-1 w-full bg-slate-100 rounded-2xl px-3.5 py-3 text-sm font-medium" />
-            </label>
-            <label class="block text-xs font-bold text-slate-600">Categoría
-              <select id="shopCat" class="mt-1 w-full bg-slate-100 rounded-2xl px-3 py-3 text-sm font-semibold">${Object.entries(SHOP_LABEL).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
-            </label>
-          </div>
-          <label class="flex items-center gap-2 text-sm font-semibold text-slate-700"><input id="shopPriority" type="checkbox" class="w-4 h-4 accent-slate-900" /> Marcar como urgente</label>
-          <button onclick="submitShopping()" class="w-full py-3.5 rounded-2xl bg-slate-900 text-white font-extrabold text-sm active:scale-[0.98]">Guardar</button>
-        </div>
-      `
-      openModal('Añadir a Compras')
-    }
-
-    async function submitShopping() {
-      const name = $('#shopName').value.trim()
-      if (!name) return toast('Escribe el producto.', 'error')
-      try {
-        await api('/shopping', { method: 'POST', body: { name, quantity: $('#shopQty').value.trim(), category: $('#shopCat').value, priority: $('#shopPriority').checked } })
-        closeModal(); await loadData(); toast('Añadido a la compra.', 'ok')
-      } catch (e) { toast(e.message, 'error') }
-    }
+    // La compra se añade siempre desde la barra de la lista (chips + revisión).
 
     // ---- Tarea ----
     const WEEKDAYS = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado']
@@ -914,6 +1093,8 @@
       if ($('#taskWeekday')) draft.weekday = Number($('#taskWeekday').value)
       if ($('#taskInterval')) draft.intervalDays = Number($('#taskInterval').value) || 1
       if ($('#taskAssigned')) draft.assignedTo = $('#taskAssigned').value
+      if ($('#taskAllowNotes')) draft.allowNotes = $('#taskAllowNotes').checked
+      if ($('#taskMultiPerDay')) draft.multiPerDay = $('#taskMultiPerDay').checked
     }
 
     function openTaskModal(taskId) {
@@ -924,11 +1105,13 @@
             visibility: t.visibility, recurrence: t.recurrence, intervalDays: t.intervalDays || 1,
             weekday: Number.isInteger(t.weekday) ? t.weekday : -1,
             dueDate: t.dueDate || DATA.today, assignedTo: t.assignedTo || '',
+            allowNotes: Boolean(t.allowNotes), multiPerDay: Boolean(t.multiPerDay),
             memberIds: t.allowedMemberIds || [],
           }
         : {
             title: '', notes: '', category: 'casa', visibility: 'all', recurrence: 'none',
             intervalDays: 1, weekday: -1, dueDate: DATA.today, assignedTo: '', memberIds: [],
+            allowNotes: false, multiPerDay: false,
           }
       renderTaskModal()
       openModal(t ? 'Editar Tarea' : 'Nueva Tarea')
@@ -976,6 +1159,20 @@
             </select>
           </label>
           <p class="text-[11px] text-slate-400 -mt-1">Si asignas la tarea a una persona, solo ella recibirá el aviso.</p>
+          <div class="space-y-2 p-3 rounded-2xl bg-slate-100/70 border border-slate-200/60">
+            <label class="flex items-start gap-2.5 cursor-pointer">
+              <input id="taskAllowNotes" type="checkbox" ${d.allowNotes ? 'checked' : ''} onchange="taskToggleOption('allowNotes', this.checked)" class="mt-0.5 w-4 h-4 accent-slate-900" />
+              <span class="text-xs font-bold text-slate-700">📝 Activar anotaciones al completar
+                <span class="block text-[11px] font-medium text-slate-500">Podrás escribir una nota (ej. pañal mojado/sucio) que quedará en Actividad.</span>
+              </span>
+            </label>
+            <label class="flex items-start gap-2.5 cursor-pointer">
+              <input id="taskMultiPerDay" type="checkbox" ${d.multiPerDay ? 'checked' : ''} onchange="taskToggleOption('multiPerDay', this.checked)" class="mt-0.5 w-4 h-4 accent-slate-900" />
+              <span class="text-xs font-bold text-slate-700">🔁 Se repite varias veces al día
+                <span class="block text-[11px] font-medium text-slate-500">No desaparece al completarla: lleva la cuenta de hoy y registra cada vez.</span>
+              </span>
+            </label>
+          </div>
           <label class="block text-xs font-bold text-slate-600">Notas (opcional)
             <textarea id="taskNotes" rows="2" placeholder="Detalles útiles…" class="mt-1 w-full bg-slate-100 rounded-2xl px-3.5 py-2.5 text-sm font-medium">${esc(d.notes)}</textarea>
           </label>
@@ -1004,6 +1201,12 @@
         const d = new Date((draft.dueDate || DATA.today) + 'T12:00:00')
         draft.weekday = Number.isNaN(d.getDay()) ? 1 : d.getDay()
       }
+      renderTaskModal()
+    }
+
+    function taskToggleOption(key, value) {
+      taskDraftFromForm()
+      draft[key] = value
       renderTaskModal()
     }
 
@@ -1037,6 +1240,8 @@
         weekday: draft.weekday,
         intervalDays: draft.intervalDays,
         assignedTo: draft.assignedTo || null,
+        allowNotes: Boolean(draft.allowNotes),
+        multiPerDay: Boolean(draft.multiPerDay),
         memberIds,
       }
       try {
