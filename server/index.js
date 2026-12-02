@@ -10,6 +10,7 @@ import {
   dateKey,
   addDays,
   nextDue,
+  upcomingWeekday,
   parseLocalDate,
   hashPin,
   verifyPin,
@@ -68,6 +69,7 @@ function publicMember(row) {
     name: row.name,
     role: row.role,
     color: row.color,
+    avatar: row.avatar || '',
     pushEnabled: Boolean(row.push_enabled),
     active: Boolean(row.active),
     lastSeenAt: row.last_seen_at,
@@ -135,12 +137,17 @@ function canSeeTask(session, task) {
 }
 
 function taskRecipients(task, session, { excludeSelf = true } = {}) {
+  // Si la tarea está asignada a una persona concreta, solo se le avisa a ella.
+  if (task.assigned_to) {
+    const ids = [task.assigned_to]
+    return excludeSelf ? ids.filter((id) => id !== session.id) : ids
+  }
   const active = householdMembers(session.household_id).map((m) => m.id)
   let ids
   if (task.visibility === 'all') ids = active
   else {
     const allowed = new Set(taskAllowedMembers(task.id))
-    ids = active.filter((id) => allowed.has(id) || db.prepare('SELECT role FROM members WHERE id = ?').get(id)?.role === 'admin')
+    ids = active.filter((id) => allowed.has(id))
   }
   return excludeSelf ? ids.filter((id) => id !== session.id) : ids
 }
@@ -163,6 +170,7 @@ function serializeTask(task, session) {
     visibility: task.visibility,
     recurrence: task.recurrence,
     intervalDays: task.interval_days,
+    weekday: task.weekday,
     dueDate: task.due_date,
     assignedTo: task.assigned_to,
     createdBy: task.created_by,
@@ -282,7 +290,12 @@ function bootstrap(req) {
     .all(session.household_id)
     .filter((task) => canSeeTask(session, task))
 
-  const tasks = taskRows.map((task) => serializeTask(task, session))
+  const oneDayAgo = new Date(Date.now() - 24 * 3600_000)
+  const tasks = taskRows
+    .map((task) => serializeTask(task, session))
+    .filter(
+      (task) => !(task.recurrence === 'none' && task.isDone && task.completedAt && new Date(task.completedAt) < oneDayAgo),
+    )
 
   const items = db
     .prepare(
@@ -292,6 +305,18 @@ function bootstrap(req) {
     )
     .all(session.household_id)
     .map(serializeItem)
+
+  // Productos usados antes en esta casa: sirven de sugerencia para no repetir
+  // nombres y para repetir la compra habitual con un toque.
+  const shopSuggestions = db
+    .prepare(
+      `SELECT name, category, quantity, COUNT(*) AS times, MAX(created_at) AS last_used
+       FROM shopping_items WHERE household_id = ?
+       GROUP BY lower(name)
+       ORDER BY times DESC, last_used DESC LIMIT 40`,
+    )
+    .all(session.household_id)
+    .map((row) => ({ name: row.name, category: row.category, quantity: row.quantity || '' }))
 
   const expenseRows = db
     .prepare(
@@ -307,7 +332,7 @@ function bootstrap(req) {
 
   const activityRows = db
     .prepare(
-      `SELECT a.*, m.name AS member_name, m.color AS member_color, m.active AS member_active
+      `SELECT a.*, m.name AS member_name, m.color AS member_color, m.avatar AS member_avatar, m.active AS member_active
        FROM activity a LEFT JOIN members m ON m.id = a.member_id
        WHERE a.household_id = ? ORDER BY a.created_at DESC`,
     )
@@ -319,6 +344,7 @@ function bootstrap(req) {
     memberId: a.member_id,
     memberName: a.member_name || 'Alguien',
     memberColor: a.member_color || '#64748B',
+    memberAvatar: a.member_avatar || '',
     type: a.type,
     entityId: a.entity_id,
     title: a.title,
@@ -379,6 +405,7 @@ function bootstrap(req) {
     formerMembers: members.filter((m) => !m.active),
     tasks,
     shopping: items,
+    shopSuggestions,
     expenses,
     activity,
     stats,
@@ -565,6 +592,10 @@ app.patch('/api/me', auth, (req, res) => {
     fields.push('color = ?')
     values.push(color)
   }
+  if (typeof req.body.avatar === 'string') {
+    fields.push('avatar = ?')
+    values.push(clean(req.body.avatar, 16))
+  }
   if (typeof req.body.pushEnabled === 'boolean') {
     fields.push('push_enabled = ?')
     values.push(req.body.pushEnabled ? 1 : 0)
@@ -602,10 +633,17 @@ function readTaskInput(body, existing = null) {
   const visibility = body.visibility === 'selected' ? 'selected' : 'all'
   const recurrence = RECURRENCES.has(body.recurrence) ? body.recurrence : 'none'
   const intervalDays = Math.min(365, Math.max(1, Number(body.intervalDays) || 1))
-  const dueDate = validDate(body.dueDate) ? body.dueDate : existing?.due_date || dateKey()
+  const weekdayRaw = Number(body.weekday)
+  const weekday = Number.isInteger(weekdayRaw) && weekdayRaw >= 0 && weekdayRaw <= 6 ? weekdayRaw : -1
+  let dueDate = validDate(body.dueDate) ? body.dueDate : existing?.due_date || dateKey()
+  // Una tarea semanal con día fijo se coloca automáticamente en la próxima
+  // fecha que cae en ese día de la semana.
+  if (recurrence === 'weekly' && weekday >= 0) {
+    dueDate = upcomingWeekday(weekday, dueDate < dateKey() ? dateKey() : dueDate)
+  }
   const assignedTo = clean(body.assignedTo, 80) || null
   const memberIds = Array.isArray(body.memberIds) ? [...new Set(body.memberIds.map(String))] : []
-  return { title, notes, category, visibility, recurrence, intervalDays, dueDate, assignedTo, memberIds }
+  return { title, notes, category, visibility, recurrence, intervalDays, weekday, dueDate, assignedTo, memberIds }
 }
 
 app.post('/api/tasks', auth, (req, res) => {
@@ -624,8 +662,8 @@ app.post('/api/tasks', auth, (req, res) => {
   const id = uid()
   db.prepare(
     `INSERT INTO tasks (id, household_id, title, notes, category, visibility, recurrence, interval_days,
-      due_date, assigned_to, created_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      weekday, due_date, assigned_to, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     req.household.id,
@@ -635,6 +673,7 @@ app.post('/api/tasks', auth, (req, res) => {
     input.visibility,
     input.recurrence,
     input.intervalDays,
+    input.weekday,
     input.dueDate,
     input.assignedTo,
     req.session.id,
@@ -654,7 +693,7 @@ app.post('/api/tasks', auth, (req, res) => {
     detail: input.visibility === 'selected' ? 'Tarea privada' : 'Para toda la familia',
   })
 
-  const recipients = taskRecipients({ id, visibility: input.visibility }, req.session)
+  const recipients = taskRecipients({ id, visibility: input.visibility, assigned_to: input.assignedTo }, req.session)
   notifyHouseholdMembers(recipients, {
     title: 'Nueva tarea en casa',
     body: `${req.session.name} añadió «${input.title}»${input.dueDate === dateKey() ? ' para hoy' : ''}.`,
@@ -687,7 +726,7 @@ app.patch('/api/tasks/:id', auth, (req, res) => {
 
   db.prepare(
     `UPDATE tasks SET title=?, notes=?, category=?, visibility=?, recurrence=?, interval_days=?,
-      due_date=?, assigned_to=?, archived=0 WHERE id=?`,
+      weekday=?, due_date=?, assigned_to=?, archived=0 WHERE id=?`,
   ).run(
     input.title,
     input.notes,
@@ -695,6 +734,7 @@ app.patch('/api/tasks/:id', auth, (req, res) => {
     input.visibility,
     input.recurrence,
     input.intervalDays,
+    input.weekday,
     input.dueDate,
     assignedTo,
     task.id,
@@ -755,7 +795,7 @@ app.post('/api/tasks/:id/complete', auth, (req, res) => {
   const nextDate =
     task.recurrence === 'none'
       ? task.due_date
-      : nextDue(prevDue < today ? today : prevDue, task.recurrence, task.interval_days)
+      : nextDue(prevDue < today ? today : prevDue, task.recurrence, task.interval_days, task.weekday)
 
   db.prepare('UPDATE tasks SET completed_by = ?, completed_at = ?, due_date = ? WHERE id = ?').run(
     req.session.id,
@@ -821,6 +861,10 @@ app.post('/api/tasks/:id/undo', auth, (req, res) => {
 app.post('/api/shopping', auth, (req, res) => {
   const name = clean(req.body.name, 90)
   if (!name) return res.status(400).json({ error: '¿Qué hay que comprar?' })
+  const already = db
+    .prepare("SELECT 1 FROM shopping_items WHERE household_id = ? AND status = 'pending' AND lower(name) = lower(?)")
+    .get(req.household.id, name)
+  if (already) return res.status(409).json({ error: `«${name}» ya está en la lista.` })
   const quantity = clean(req.body.quantity, 30)
   const category = SHOP_CATEGORIES.has(req.body.category) ? req.body.category : 'otros'
   const note = clean(req.body.note, 160)
@@ -849,6 +893,59 @@ app.post('/api/shopping', auth, (req, res) => {
   })
   broadcast(req.household.id)
   res.status(201).json({ ok: true, id })
+})
+
+app.post('/api/shopping/bulk', auth, (req, res) => {
+  const raw = Array.isArray(req.body?.items) ? req.body.items : Array.isArray(req.body?.names) ? req.body.names : []
+  const seen = new Set()
+  const names = []
+  for (const item of raw) {
+    const value = clean(item, 90)
+    const key = value.toLowerCase()
+    if (!value || seen.has(key)) continue
+    seen.add(key)
+    names.push(value)
+    if (names.length >= 30) break
+  }
+  if (!names.length) return res.status(400).json({ error: 'Escribe al menos un producto.' })
+
+  // Evita duplicados con lo que ya está pendiente en la lista.
+  const pendingNames = new Set(
+    db
+      .prepare("SELECT lower(name) AS name FROM shopping_items WHERE household_id = ? AND status = 'pending'")
+      .all(req.household.id)
+      .map((row) => row.name),
+  )
+  const newNames = names.filter((name) => !pendingNames.has(name.toLowerCase()))
+  if (!newNames.length) {
+    return res.status(409).json({ error: 'Esos productos ya están en la lista.' })
+  }
+
+  const insert = db.prepare(
+    `INSERT INTO shopping_items (id, household_id, name, quantity, category, note, priority, added_by, created_at)
+     VALUES (?, ?, ?, '', 'otros', '', 0, ?, ?)`,
+  )
+  const now = nowIso()
+  for (const name of newNames) insert.run(uid(), req.household.id, name, req.session.id, now)
+
+  logActivity({
+    householdId: req.household.id,
+    memberId: req.session.id,
+    type: 'item_added',
+    title: `añadió ${newNames.length} producto(s) a la compra`,
+    detail: newNames.slice(0, 3).join(', ') + (newNames.length > 3 ? '…' : ''),
+  })
+  const recipients = householdMembers(req.household.id)
+    .map((m) => m.id)
+    .filter((id2) => id2 !== req.session.id)
+  notifyHouseholdMembers(recipients, {
+    title: 'Añadido a la lista',
+    body: `${req.session.name} añadió ${newNames.length} producto(s): ${newNames.slice(0, 3).join(', ')}${newNames.length > 3 ? '…' : ''}.`,
+    url: '/compras',
+    tag: `shop-bulk-${Date.now()}`,
+  })
+  broadcast(req.household.id)
+  res.status(201).json({ ok: true, count: newNames.length, skipped: names.length - newNames.length })
 })
 
 app.patch('/api/shopping/:id', auth, (req, res) => {
@@ -1178,6 +1275,7 @@ app.post('/api/members', auth, adminOnly, (req, res) => {
   const pin = req.body.pin
   const role = req.body.role === 'admin' ? 'admin' : 'member'
   const color = COLOR_RE.test(req.body.color || '') ? req.body.color : '#2563EB'
+  const avatar = clean(req.body.avatar, 16)
   if (!name) return res.status(400).json({ error: 'Escribe el nombre de la persona.' })
   if (!validPin(pin)) return res.status(400).json({ error: 'El PIN debe tener entre 4 y 6 dígitos.' })
   const duplicate = db
@@ -1185,7 +1283,7 @@ app.post('/api/members', auth, adminOnly, (req, res) => {
     .get(req.household.id, name)
   if (duplicate) return res.status(409).json({ error: 'Ya hay alguien con ese nombre en casa.' })
 
-  const memberId = addMemberRow({ householdId: req.household.id, name, role, pin, color })
+  const memberId = addMemberRow({ householdId: req.household.id, name, role, pin, color, avatar })
   logActivity({
     householdId: req.household.id,
     memberId: req.session.id,
@@ -1217,6 +1315,10 @@ app.patch('/api/members/:id', auth, (req, res) => {
   if (COLOR_RE.test(req.body.color || '')) {
     fields.push('color = ?')
     values.push(req.body.color)
+  }
+  if (typeof req.body.avatar === 'string') {
+    fields.push('avatar = ?')
+    values.push(clean(req.body.avatar, 16))
   }
   if (typeof req.body.pushEnabled === 'boolean') {
     fields.push('push_enabled = ?')

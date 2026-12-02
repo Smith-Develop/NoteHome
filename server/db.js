@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS members (
   pin_hash TEXT NOT NULL,
   pin_salt TEXT NOT NULL,
   color TEXT NOT NULL DEFAULT '#2563EB',
+  avatar TEXT NOT NULL DEFAULT '',
   push_enabled INTEGER NOT NULL DEFAULT 1,
   active INTEGER NOT NULL DEFAULT 1,
   last_seen_at TEXT,
@@ -47,6 +48,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   visibility TEXT NOT NULL DEFAULT 'all',
   recurrence TEXT NOT NULL DEFAULT 'none',
   interval_days INTEGER NOT NULL DEFAULT 1,
+  weekday INTEGER NOT NULL DEFAULT -1,
   due_date TEXT,
   assigned_to TEXT,
   created_by TEXT NOT NULL,
@@ -136,6 +138,29 @@ CREATE INDEX IF NOT EXISTS idx_expenses_household ON expenses(household_id);
 CREATE INDEX IF NOT EXISTS idx_expense_splits_expense ON expense_splits(expense_id);
 `)
 
+// Migraciones: añaden columnas nuevas a bases de datos existentes.
+try {
+  db.exec("ALTER TABLE members ADD COLUMN avatar TEXT NOT NULL DEFAULT ''")
+} catch {
+  /* la columna ya existe */
+}
+try {
+  db.exec('ALTER TABLE tasks ADD COLUMN weekday INTEGER NOT NULL DEFAULT -1')
+} catch {
+  /* la columna ya existe */
+}
+
+// Avatares por defecto para los perfiles de demostración creados antes de
+// que existiera la columna `avatar`.
+const demoAvatars = { m_papa: '👨🏻', m_mama: '👩🏻', m_abuela: '👵🏻', m_tio: '🧔🏻', m_sofia: '👧🏻' }
+for (const [id, emoji] of Object.entries(demoAvatars)) {
+  try {
+    db.prepare("UPDATE members SET avatar = ? WHERE id = ? AND avatar = ''").run(emoji, id)
+  } catch {
+    /* base de datos sin tabla de miembros todavía */
+  }
+}
+
 export const uid = () => crypto.randomUUID()
 export const nowIso = () => new Date().toISOString()
 
@@ -173,7 +198,15 @@ export function addDays(value, days) {
   return dateKey(d)
 }
 
-export function nextDue(value, recurrence, intervalDays = 1) {
+// Devuelve la próxima fecha (hoy o después) que cae en el día de la semana indicado.
+export function upcomingWeekday(weekday, from = dateKey()) {
+  const wd = Number(weekday)
+  if (!Number.isInteger(wd) || wd < 0 || wd > 6) return from
+  const diff = (wd - parseLocalDate(from).getDay() + 7) % 7
+  return addDays(from, diff)
+}
+
+export function nextDue(value, recurrence, intervalDays = 1, weekday = -1) {
   const base = typeof value === 'string' ? value : dateKey(value)
   switch (recurrence) {
     case 'daily':
@@ -183,8 +216,15 @@ export function nextDue(value, recurrence, intervalDays = 1) {
       while ([0, 6].includes(parseLocalDate(next).getDay())) next = addDays(next, 1)
       return next
     }
-    case 'weekly':
+    case 'weekly': {
+      const wd = Number(weekday)
+      if (Number.isInteger(wd) && wd >= 0 && wd <= 6) {
+        let next = addDays(base, 1)
+        while (parseLocalDate(next).getDay() !== wd) next = addDays(next, 1)
+        return next
+      }
       return addDays(base, 7)
+    }
     case 'monthly': {
       const d = parseLocalDate(base)
       const targetDay = d.getDate()
@@ -220,13 +260,13 @@ export function logActivity({ householdId, memberId, type, entityId = null, titl
   ).run(uid(), householdId, memberId, type, entityId, title, detail, createdAt)
 }
 
-export function addMemberRow({ householdId, name, role = 'member', pin, color = '#2563EB', pushEnabled = 1 }) {
+export function addMemberRow({ householdId, name, role = 'member', pin, color = '#2563EB', avatar = '', pushEnabled = 1 }) {
   const { hash, salt } = hashPin(pin)
   const id = uid()
   db.prepare(
-    `INSERT INTO members (id, household_id, name, role, pin_hash, pin_salt, color, push_enabled, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(id, householdId, name, role, hash, salt, color, pushEnabled ? 1 : 0, nowIso())
+    `INSERT INTO members (id, household_id, name, role, pin_hash, pin_salt, color, avatar, push_enabled, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(id, householdId, name, role, hash, salt, color, avatar, pushEnabled ? 1 : 0, nowIso())
   return id
 }
 
@@ -284,18 +324,18 @@ export function ensureDemo() {
   )
 
   const members = [
-    { id: 'm_papa', name: 'Andrés', role: 'admin', color: '#2563EB' },
-    { id: 'm_mama', name: 'Lucía', role: 'admin', color: '#E11D48' },
-    { id: 'm_abuela', name: 'Elena', role: 'member', color: '#059669' },
-    { id: 'm_tio', name: 'Marco', role: 'member', color: '#D97706' },
-    { id: 'm_sofia', name: 'Sofía', role: 'member', color: '#7C3AED' },
+    { id: 'm_papa', name: 'Andrés', role: 'admin', color: '#2563EB', avatar: '👨🏻' },
+    { id: 'm_mama', name: 'Lucía', role: 'admin', color: '#E11D48', avatar: '👩🏻' },
+    { id: 'm_abuela', name: 'Elena', role: 'member', color: '#059669', avatar: '👵🏻' },
+    { id: 'm_tio', name: 'Marco', role: 'member', color: '#D97706', avatar: '🧔🏻' },
+    { id: 'm_sofia', name: 'Sofía', role: 'member', color: '#7C3AED', avatar: '👧🏻' },
   ]
   for (const m of members) {
     const { hash, salt } = hashPin('1234')
     db.prepare(
-      `INSERT INTO members (id, household_id, name, role, pin_hash, pin_salt, color, push_enabled, last_seen_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-    ).run(m.id, householdId, m.name, m.role, hash, salt, m.color, nowIso(), nowIso())
+      `INSERT INTO members (id, household_id, name, role, pin_hash, pin_salt, color, avatar, push_enabled, last_seen_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+    ).run(m.id, householdId, m.name, m.role, hash, salt, m.color, m.avatar, nowIso(), nowIso())
   }
 
   const today = dateKey()
