@@ -201,3 +201,17 @@ test('compra: la cantidad antigua en texto se sigue entendiendo', async () => {
   assert.equal(item.unit, 'L')
   assert.equal(item.category, 'despensa')
 })
+
+test('recordatorios: preferencias y vista previa', async () => {
+  const token = (await login('m_papa')).data.token
+  assert.equal((await call('/me', { method: 'PATCH', token, body: { reminderMorning: '25:00' } })).status, 400)
+  assert.equal((await call('/me', { method: 'PATCH', token, body: { reminderMorning: '07:30', reminderEvening: false } })).status, 200)
+  const me = (await call('/bootstrap', { token })).data.me
+  assert.equal(me.reminderMorning, '07:30')
+  assert.equal(me.reminderEvening, false)
+  const preview = await call('/reminders/preview', { token })
+  assert.equal(preview.status, 200)
+  assert.match(preview.data.morning.title, /Buenos días, Andrés/)
+  // Sin notificaciones activadas en este dispositivo, la prueba avisa en vez de fallar en silencio.
+  assert.equal((await call('/reminders/test', { method: 'POST', token })).status, 409)
+})

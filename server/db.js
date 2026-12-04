@@ -183,6 +183,27 @@ CREATE INDEX IF NOT EXISTS idx_expense_splits_expense ON expense_splits(expense_
 
 // Migraciones: añaden columnas nuevas a bases de datos existentes.
 try {
+  // Recordatorios: hora de la mañana ('' = desactivado) y aviso de la tarde.
+  db.exec("ALTER TABLE members ADD COLUMN reminder_morning TEXT NOT NULL DEFAULT '08:30'")
+} catch {
+  /* la columna ya existe */
+}
+try {
+  db.exec('ALTER TABLE members ADD COLUMN reminder_evening INTEGER NOT NULL DEFAULT 1')
+} catch {
+  /* la columna ya existe */
+}
+try {
+  db.exec('ALTER TABLE members ADD COLUMN last_morning_sent TEXT')
+} catch {
+  /* la columna ya existe */
+}
+try {
+  db.exec('ALTER TABLE members ADD COLUMN last_evening_sent TEXT')
+} catch {
+  /* la columna ya existe */
+}
+try {
   // Cantidad de la compra como número + unidad (antes solo texto libre).
   db.exec('ALTER TABLE shopping_items ADD COLUMN qty REAL NOT NULL DEFAULT 1')
 } catch {

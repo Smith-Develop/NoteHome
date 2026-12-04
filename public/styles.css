@@ -1227,3 +1227,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .switch.is-on::after { transform: translateX(1.35rem); }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .emoji-input { flex: 0 0 3rem !important; width: 3rem; min-width: 0; text-align: center; font-size: 1.3rem !important; padding: 0 !important; }
+.reminder-preview { margin-top: 0.6rem; }
+.reminder-preview:empty { display: none; }
+.reminder-preview p { margin: 0; }
+.reminder-preview-label { color: var(--muted-2); font-size: 0.74rem; font-weight: 700; margin-bottom: 0.3rem !important; }
+.reminder-preview-title, .reminder-preview-body { padding: 0 0.8rem; background: rgba(255, 255, 255, 0.06); }
+.reminder-preview-title { padding-top: 0.6rem; border-radius: 0.8rem 0.8rem 0 0; color: #fff; font-size: 0.85rem; font-weight: 900; }
+.reminder-preview-body { padding-bottom: 0.6rem; border-radius: 0 0 0.8rem 0.8rem; color: var(--muted); font-size: 0.82rem; }

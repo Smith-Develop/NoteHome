@@ -471,7 +471,10 @@ function renderAll() {
   renderView()
   // Si la hoja de familia/ajustes está abierta, también se refresca en vivo.
   const settings = $('#settingsOverlay')
-  if (settings && !settings.classList.contains('hidden')) renderSettings()
+  if (settings && !settings.classList.contains('hidden')) {
+    renderSettings()
+    loadReminderPreview()
+  }
 }
 
 function renderHeader() {
@@ -1835,6 +1838,7 @@ function openSettings() {
   const overlay = $('#settingsOverlay')
   if (overlay.classList.contains('hidden')) focusReturn.settings = document.activeElement
   renderSettings()
+  loadReminderPreview()
   overlay.classList.remove('hidden')
   focusSheet(overlay)
 }
@@ -1910,6 +1914,27 @@ function renderSettings() {
       <p class="panel-title">Invitar a la casa</p>
       <p class="hint" style="margin:0 0 0.4rem;">Comparte el enlace: quien lo abra entra directo a tu casa sin escribir el código.</p>
       <button onclick="shareHouseLink()" class="btn-ghost">📎 Copiar enlace de invitación</button>
+    </div>
+
+    <div class="settings-section">
+      <p class="panel-title">⏰ Recordatorios</p>
+      <p class="hint" style="margin:0 0 0.5rem;">${DATA.me.hasPush
+        ? 'Llegan como notificación a este móvil.'
+        : 'Para recibirlos, activa antes las notificaciones (más abajo).'}</p>
+      <label class="field">
+        <span>Cada mañana: lo que toca hoy, lo atrasado y lo urgente de la compra</span>
+        <select id="reminderMorning" onchange="saveReminders({ reminderMorning: this.value })">
+          <option value="" ${!DATA.me.reminderMorning ? 'selected' : ''}>No enviar</option>
+          ${['07:00', '07:30', '08:00', '08:30', '09:00', '09:30', '10:00', '11:00', '12:00'].map((t) => `<option value="${t}" ${DATA.me.reminderMorning === t ? 'selected' : ''}>A las ${t}</option>`).join('')}
+        </select>
+      </label>
+      <div class="toggle-line" style="margin-top:0;">
+        <span>A las 20:00, si me quedan tareas mías sin hacer</span>
+        <button type="button" class="switch ${DATA.me.reminderEvening ? 'is-on' : ''}" role="switch" aria-checked="${DATA.me.reminderEvening}" aria-label="Aviso de la tarde"
+          onclick="saveReminders({ reminderEvening: ${!DATA.me.reminderEvening} })"></button>
+      </div>
+      <div id="reminderPreview" class="reminder-preview"></div>
+      <button onclick="testReminder()" class="btn-ghost" style="margin-top:0.5rem;">Probar ahora en este móvil</button>
     </div>
 
     <div class="panel">
@@ -2276,6 +2301,34 @@ async function subscribePush() {
     toast('Avisos activados.', 'ok')
     return true
   } catch (e) { toast(e.message || 'No pudimos activar los avisos.', 'error'); return false }
+}
+
+// ---- recordatorios ----
+async function saveReminders(change) {
+  try {
+    await api('/me', { method: 'PATCH', body: change })
+    await loadData()
+    toast(change.reminderMorning === '' ? 'Recordatorio de la mañana desactivado.' : 'Recordatorios guardados.', 'ok')
+  } catch (e) { toast(e.message, 'error') }
+}
+
+// Muestra cómo sería el recordatorio de mañana con lo que hay ahora.
+async function loadReminderPreview() {
+  const box = document.getElementById('reminderPreview')
+  if (!box) return
+  try {
+    const { morning } = await api('/reminders/preview')
+    box.innerHTML = morning
+      ? `<p class="reminder-preview-label">Así llegaría ahora:</p><p class="reminder-preview-title">${esc(morning.title)}</p><p class="reminder-preview-body">${esc(morning.body)}</p>`
+      : '<p class="reminder-preview-label">Ahora no tienes nada pendiente: hoy no te llegaría ningún aviso.</p>'
+  } catch { box.innerHTML = '' }
+}
+
+async function testReminder() {
+  try {
+    await api('/reminders/test', { method: 'POST' })
+    toast('Enviado. Debería llegarte en unos segundos.', 'ok')
+  } catch (e) { toast(e.message, 'error') }
 }
 
 async function togglePush() {

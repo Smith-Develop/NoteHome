@@ -23,6 +23,7 @@ import {
 import { vapidPublicKey, notifyHouseholdMembers } from './push.js'
 import { registerAdminRoutes, superAdminCredentials } from './admin.js'
 import { createBackup, scheduleDailyBackups } from './backup.js'
+import { TIME_RE, buildReminder, startReminders } from './reminders.js'
 import {
   UNITS,
   cleanQty,
@@ -121,6 +122,8 @@ function publicMember(row) {
     lastSeenAt: row.last_seen_at,
     hasPush: Boolean(row.has_push),
     mustChangePin: Boolean(row.must_change_pin),
+    reminderMorning: row.reminder_morning ?? '08:30',
+    reminderEvening: row.reminder_evening === undefined ? true : Boolean(row.reminder_evening),
   }
 }
 
@@ -819,6 +822,16 @@ app.patch('/api/me', auth, (req, res) => {
   if (typeof req.body.pushEnabled === 'boolean') {
     fields.push('push_enabled = ?')
     values.push(req.body.pushEnabled ? 1 : 0)
+  }
+  if (req.body.reminderMorning !== undefined) {
+    const time = String(req.body.reminderMorning || '')
+    if (time && !TIME_RE.test(time)) return res.status(400).json({ error: 'Elige una hora válida para el recordatorio.' })
+    fields.push('reminder_morning = ?')
+    values.push(time)
+  }
+  if (typeof req.body.reminderEvening === 'boolean') {
+    fields.push('reminder_evening = ?')
+    values.push(req.body.reminderEvening ? 1 : 0)
   }
   if (req.body.pin !== undefined) {
     if (!validPin(req.body.pin)) return res.status(400).json({ error: PIN_ERROR })
@@ -1879,6 +1892,47 @@ app.delete('/api/members/:id', auth, adminOnly, (req, res) => {
   res.json({ ok: true })
 })
 
+/* ---------------- recordatorios ---------------- */
+
+// Lo que necesita un recordatorio: las tareas que esa persona puede ver y las
+// compras urgentes de su casa.
+function reminderContext(member) {
+  const tasks = db
+    .prepare('SELECT * FROM tasks WHERE household_id = ? AND archived = 0')
+    .all(member.household_id)
+    .filter((task) => canSeeTask(member, task))
+    .map((task) => serializeTask(task, member))
+  const urgentShopping = db
+    .prepare("SELECT COUNT(*) AS n FROM shopping_items WHERE household_id = ? AND status = 'pending' AND priority = 1")
+    .get(member.household_id).n
+  return { tasks, urgentShopping }
+}
+
+app.get('/api/reminders/preview', auth, (req, res) => {
+  const ctx = reminderContext(req.session)
+  res.json({
+    morning: buildReminder('morning', req.session, ctx.tasks, ctx),
+    evening: buildReminder('evening', req.session, ctx.tasks, ctx),
+  })
+})
+
+// Envía ahora el recordatorio de la mañana para ver cómo llega.
+app.post('/api/reminders/test', auth, async (req, res) => {
+  const { sendToMembers } = await import('./push.js')
+  const ctx = reminderContext(req.session)
+  const message = buildReminder('morning', req.session, ctx.tasks, ctx) || {
+    title: `Buenos días, ${req.session.name} ☀️`,
+    body: 'Hoy no tienes nada pendiente. Así llegará tu recordatorio cada mañana.',
+    url: '/',
+    tag: 'reminder-test',
+  }
+  const result = await sendToMembers([req.session.id], message)
+  if (!result.sent) {
+    return res.status(409).json({ error: 'Este dispositivo no tiene los avisos activados. Actívalos primero.' })
+  }
+  res.json({ ok: true })
+})
+
 /* ---------------- push ---------------- */
 
 app.get('/api/push/key', auth, (_req, res) => {
@@ -1963,6 +2017,7 @@ runShoppingMigrations({
   onBeforeMigrating: () => console.log(`[notehome] copia antes de migrar: ${createBackup('antes-de-migrar')}`),
 })
 scheduleDailyBackups()
+startReminders(reminderContext)
 
 app.listen(PORT, HOST, () => {
   console.log(`\n🏠  Panel Hogar en http://localhost:${PORT}`)
