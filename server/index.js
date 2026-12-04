@@ -77,6 +77,17 @@ function publicMember(row) {
   }
 }
 
+// Las sesiones caducan a los 180 días: en el panel de casa se entra pocas
+// veces, pero un móvil perdido no debe quedar con acceso para siempre.
+const SESSION_TTL_MS = 180 * 24 * 3600_000
+const sessionCutoff = () => new Date(Date.now() - SESSION_TTL_MS).toISOString()
+
+function purgeExpiredSessions() {
+  db.prepare('DELETE FROM sessions WHERE created_at < ?').run(sessionCutoff())
+}
+purgeExpiredSessions()
+setInterval(purgeExpiredSessions, 24 * 3600_000).unref()
+
 function getSession(token) {
   if (!token || typeof token !== 'string') return null
   const row = db
@@ -86,9 +97,9 @@ function getSession(token) {
        FROM sessions s
        JOIN members m ON m.id = s.member_id
        JOIN households h ON h.id = m.household_id
-       WHERE s.token = ? AND m.active = 1`,
+       WHERE s.token = ? AND m.active = 1 AND s.created_at >= ?`,
     )
-    .get(token)
+    .get(token, sessionCutoff())
   return row || null
 }
 
@@ -612,12 +623,46 @@ app.post('/api/setup', (req, res) => {
   res.status(201).json({ token, code, member: publicMember(session) })
 })
 
+// Freno a quien intenta adivinar un PIN: tras 5 fallos seguidos el perfil
+// queda bloqueado 5 minutos (y el bloqueo se duplica en cada racha, hasta 1 h).
+// shortcut: contador en memoria, se reinicia al reiniciar el servidor; pasar a
+// la base de datos si se despliega con varias instancias.
+const LOGIN_MAX_FAILS = 5
+const LOGIN_LOCK_MS = 5 * 60_000
+const LOGIN_LOCK_MAX_MS = 60 * 60_000
+const loginFails = new Map()
+
+function loginLockedFor(memberId) {
+  const entry = loginFails.get(memberId)
+  return entry && entry.until > Date.now() ? entry.until - Date.now() : 0
+}
+
+function registerLoginFail(memberId) {
+  const entry = loginFails.get(memberId) || { count: 0, until: 0, locks: 0 }
+  entry.count += 1
+  if (entry.count >= LOGIN_MAX_FAILS) {
+    entry.until = Date.now() + Math.min(LOGIN_LOCK_MAX_MS, LOGIN_LOCK_MS * 2 ** entry.locks)
+    entry.locks += 1
+    entry.count = 0
+  }
+  loginFails.set(memberId, entry)
+  return LOGIN_MAX_FAILS - entry.count
+}
+
 app.post('/api/auth/login', (req, res) => {
   const memberId = clean(req.body.memberId, 80)
   const code = clean(req.body.code, 40).toUpperCase()
   const pin = String(req.body.pin || '')
   if (!memberId || !pin) return res.status(400).json({ error: 'Elige tu perfil y escribe tu PIN.' })
   if (!code) return res.status(400).json({ error: 'Escribe el código de tu hogar.' })
+
+  const lockedMs = loginLockedFor(memberId)
+  if (lockedMs) {
+    const minutes = Math.ceil(lockedMs / 60_000)
+    return res.status(429).json({
+      error: `Demasiados intentos. Espera ${minutes} minuto${minutes === 1 ? '' : 's'} y vuelve a probar.`,
+    })
+  }
 
   const row = db
     .prepare(
@@ -626,9 +671,17 @@ app.post('/api/auth/login', (req, res) => {
        WHERE m.id = ? AND m.active = 1 AND h.code = ?`,
     )
     .get(memberId, code)
-  if (!row || !verifyPin(pin, row.pin_salt, row.pin_hash)) {
-    return res.status(401).json({ error: 'Ese PIN no coincide. Inténtalo otra vez.' })
+  if (!row) return res.status(401).json({ error: 'Ese PIN no coincide. Inténtalo otra vez.' })
+  if (!verifyPin(pin, row.pin_salt, row.pin_hash)) {
+    const left = registerLoginFail(memberId)
+    if (loginLockedFor(memberId)) {
+      return res.status(429).json({ error: 'Demasiados intentos. Espera unos minutos y vuelve a probar.' })
+    }
+    return res.status(401).json({
+      error: `Ese PIN no coincide.${left <= 2 ? ` ${left === 1 ? 'Te queda 1 intento' : `Te quedan ${left} intentos`}.` : ' Inténtalo otra vez.'}`,
+    })
   }
+  loginFails.delete(memberId)
   const token = createSession(memberId)
   res.json({
     token,
@@ -1220,6 +1273,10 @@ function persistExpense(input, householdId, createdBy, existingId = null) {
   const activeIds = new Set(householdMembers(householdId).map((m) => m.id))
   const splits = input.splits.filter((split) => activeIds.has(split.memberId))
   const id = existingId || uid()
+  // Al editar, quien sigue participando conserva su estado de pago.
+  const previousPaid = new Map(
+    existingId ? expenseSplitRows(existingId).map((row) => [row.member_id, { paid: row.paid, paidAt: row.paid_at }]) : [],
+  )
   if (existingId) {
     db.prepare(
       `UPDATE expenses SET title=?, total=?, recurring=?, cycle_label=?, split_mode=?, visibility=?, archived=0 WHERE id=?`,
@@ -1231,8 +1288,11 @@ function persistExpense(input, householdId, createdBy, existingId = null) {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(id, householdId, input.title, input.total, input.recurring ? 1 : 0, input.cycleLabel, input.splitMode, input.visibility, createdBy, nowIso())
   }
-  const insertSplit = db.prepare('INSERT INTO expense_splits (expense_id, member_id, value, paid, paid_at) VALUES (?, ?, ?, 0, NULL)')
-  for (const split of splits) insertSplit.run(id, split.memberId, split.value)
+  const insertSplit = db.prepare('INSERT INTO expense_splits (expense_id, member_id, value, paid, paid_at) VALUES (?, ?, ?, ?, ?)')
+  for (const split of splits) {
+    const prev = previousPaid.get(split.memberId)
+    insertSplit.run(id, split.memberId, split.value, prev?.paid ? 1 : 0, prev?.paid ? prev.paidAt : null)
+  }
   return id
 }
 

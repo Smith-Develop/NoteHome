@@ -946,7 +946,8 @@
       transition: transform 100ms ease, background-color 100ms ease;
     }
     .pin-key:active { transform: scale(0.94); }
-    .pin-key.enter { background: linear-gradient(135deg, #ff7eb3 0%, #ff5894 100%); color: #fff; }
+    .pin-key.enter { background: linear-gradient(135deg, #ff7eb3 0%, #ff5894 100%); color: #fff; opacity: 0.45; transition: opacity 0.15s; }
+    .pin-key.enter.is-ready { opacity: 1; }
 
     .member-btn {
       display: flex;
@@ -1069,9 +1070,17 @@
       <div id="authPin" class="auth-form hidden">
         <div id="authPinHead" class="text-center"></div>
         <input id="pinInput" type="password" inputmode="numeric" readonly placeholder="••••" class="pin-display" aria-label="PIN" />
+        <p style="color:var(--muted);font-size:0.8rem;text-align:center;">Escribe tu PIN y pulsa →</p>
         <div id="pinPad" class="pin-pad"></div>
         <p id="pinError" class="auth-error hidden"></p>
         <button onclick="authBackToMembers()" class="btn btn-tertiary-auth">← Elegir otro perfil</button>
+      </div>
+
+      <!-- paso: sin conexión (la sesión se conserva) -->
+      <div id="authOffline" class="auth-form hidden">
+        <p style="color:#fff;font-weight:800;font-size:1.05rem;text-align:center;">📡 Sin conexión</p>
+        <p style="color:var(--muted);font-size:0.85rem;text-align:center;">No podemos hablar con el servidor. Tu sesión sigue guardada: en cuanto vuelva la conexión, entrarás solo.</p>
+        <button onclick="init()" class="btn btn-primary-auth">Reintentar</button>
       </div>
 
       <!-- paso: crear hogar -->
@@ -1297,7 +1306,8 @@
       const text = await res.text()
       let data = null
       try { data = text ? JSON.parse(text) : null } catch { data = null }
-      if (res.status === 401) { doLogoutLocal(); throw new Error('Sesión caducada. Vuelve a entrar.') }
+      // Un PIN incorrecto también responde 401, pero no es una sesión caducada.
+      if (res.status === 401 && path !== '/auth/login') { doLogoutLocal(); throw new Error('Sesión caducada. Vuelve a entrar.') }
       if (!res.ok) throw new Error((data && data.error) || 'No se pudo completar la acción.')
       return data
     }
@@ -1317,6 +1327,7 @@
       $('#authMembers').classList.toggle('hidden', step !== 'members')
       $('#authPin').classList.toggle('hidden', step !== 'pin')
       $('#authCreate').classList.toggle('hidden', step !== 'create')
+      $('#authOffline').classList.toggle('hidden', step !== 'offline')
       $('#codeError').classList.add('hidden')
       $('#pinError').classList.add('hidden')
       $('#createError').classList.add('hidden')
@@ -1359,20 +1370,34 @@
       $('#authPinHead').innerHTML = `<div style="display:flex;flex-direction:column;align-items:center;gap:0.5rem;margin-bottom:0.4rem;">${avatar(m, 64)}<p style="font-weight:800;color:#fff;font-size:1.05rem;">${esc(m.name)}</p></div>`
       $('#pinInput').value = ''
       $('#pinPad').innerHTML = [['1','2','3'],['4','5','6'],['7','8','9'],['⌫','0','→']].map((row) =>
-        row.map((k) => `<button onclick="pinKey('${k}')" class="pin-key ${k === '→' ? 'enter' : ''}">${k}</button>`).join('')
+        row.map((k) => `<button onclick="pinKey('${k}')" class="pin-key ${k === '→' ? 'enter' : ''}" ${k === '⌫' ? 'aria-label="Borrar"' : k === '→' ? 'aria-label="Entrar"' : ''}>${k}</button>`).join('')
       ).join('')
     }
+
+    // Teclado físico en el PIN (tablet con teclado u ordenador).
+    document.addEventListener('keydown', (e) => {
+      if (auth.step !== 'pin' || $('#authPin').classList.contains('hidden')) return
+      if (/^\d$/.test(e.key)) pinKey(e.key)
+      else if (e.key === 'Backspace') pinKey('⌫')
+      else if (e.key === 'Enter') pinKey('→')
+    })
 
     function pinKey(k) {
       if (k === '⌫') { auth.pin = auth.pin.slice(0, -1) }
       else if (k === '→') { submitPin() }
       else if (auth.pin.length < 6) { auth.pin += k }
       $('#pinInput').value = '•'.repeat(auth.pin.length)
-      if (auth.pin.length >= 4) submitPin()
+      // El PIN puede tener 4, 5 o 6 dígitos: solo se envía solo al llegar a 6;
+      // con menos, la persona confirma con →.
+      $('#pinPad').querySelector('.pin-key.enter')?.classList.toggle('is-ready', auth.pin.length >= 4)
+      if (auth.pin.length === 6) submitPin()
     }
 
+    let pinSubmitting = false
     async function submitPin() {
-      if (!auth.selected || auth.pin.length < 4) return
+      if (!auth.selected || pinSubmitting) return
+      if (auth.pin.length < 4) return showErr('pinError', 'El PIN tiene al menos 4 dígitos.')
+      pinSubmitting = true
       try {
         const result = await api('/auth/login', { method: 'POST', body: { code: auth.household.code, memberId: auth.selected.id, pin: auth.pin } })
         localStorage.setItem(CODE_KEY, result.household.code)
@@ -1382,6 +1407,9 @@
         showErr('pinError', e.message)
         auth.pin = ''
         $('#pinInput').value = ''
+        $('#pinPad').querySelector('.pin-key.enter')?.classList.remove('is-ready')
+      } finally {
+        pinSubmitting = false
       }
     }
 
@@ -1991,7 +2019,7 @@
           <p class="hint" style="margin-bottom:0.65rem;">¿Quieres anotar algo de «${esc(t.title)}»?</p>
           ${options.length ? `
             <div class="note-quick">
-              ${options.map((label) => `<button type="button" onclick="setCompletionNote('${esc(label)}')">${esc(label)}</button>`).join('')}
+              ${options.map((label, oi) => `<button type="button" onclick="setCompletionNote(${oi})">${esc(label)}</button>`).join('')}
             </div>
           ` : ''}
           <label class="field">
@@ -2007,9 +2035,13 @@
       openModal('Anotación')
     }
 
-    function setCompletionNote(text) {
+    // Se pasa el índice y no el texto: meter texto de usuario dentro de un
+    // onclick rompe el botón con una comilla y permite inyectar código.
+    function setCompletionNote(index) {
+      const t = DATA.tasks.find((x) => x.id === completionTaskId)
+      const text = t && Array.isArray(t.noteOptions) ? t.noteOptions[index] : ''
       const field = $('#completionNote')
-      if (field) field.value = text
+      if (field && text) field.value = text
     }
 
     async function submitCompletion(skip) {
@@ -2414,7 +2446,7 @@
           <div class="field-row">
             <label class="field">
               <span>Importe Total (€)</span>
-              <input id="expTotal" type="number" step="0.01" min="0" value="${d.total}" />
+              <input id="expTotal" type="number" inputmode="decimal" step="0.01" min="0" value="${d.total}" onchange="expenseTotalChanged()" />
             </label>
             <label class="field">
               <span>Frecuencia</span>
@@ -2463,15 +2495,26 @@
         </div>
       `
     }
+    // Guarda en el borrador lo escrito antes de volver a pintar el formulario
+    // (al cambiar participantes, cantidades o el modo de reparto).
+    function expenseDraftFromForm() {
+      if (!draft || !document.getElementById('expTitle')) return
+      draft.title = $('#expTitle').value
+      draft.total = Number($('#expTotal').value) || 0
+      draft.recurring = $('#expRec').value === 'true'
+      if ($('#expVis')) draft.visibility = $('#expVis').value
+    }
+    function expenseTotalChanged() { expenseDraftFromForm(); renderExpenseModal() }
     function expenseToggleMember(id) {
+      expenseDraftFromForm()
       const idx = draft.splits.findIndex((s) => s.memberId === id)
       if (idx >= 0) { if (draft.splits.length > 1) draft.splits.splice(idx, 1) }
       else draft.splits.push({ memberId: id, value: 0 })
       renderExpenseModal()
     }
-    function expenseSetValue(id, val) { const sp = draft.splits.find((s) => s.memberId === id); if (sp) sp.value = Number(val) || 0; renderExpenseModal() }
-    function expenseMode(mode) { draft.splitMode = mode; draft.splits = makeEqualSplits(draft.splits.map((s) => s.memberId), mode, Number($('#expTotal')?.value) || draft.total); renderExpenseModal() }
-    function expenseEqual() { draft.splits = makeEqualSplits(draft.splits.map((s) => s.memberId), draft.splitMode, Number($('#expTotal')?.value) || draft.total); renderExpenseModal() }
+    function expenseSetValue(id, val) { expenseDraftFromForm(); const sp = draft.splits.find((s) => s.memberId === id); if (sp) sp.value = Number(val) || 0; renderExpenseModal() }
+    function expenseMode(mode) { expenseDraftFromForm(); draft.splitMode = mode; draft.splits = makeEqualSplits(draft.splits.map((s) => s.memberId), mode, draft.total); renderExpenseModal() }
+    function expenseEqual() { expenseDraftFromForm(); draft.splits = makeEqualSplits(draft.splits.map((s) => s.memberId), draft.splitMode, draft.total); renderExpenseModal() }
 
     async function submitExpense() {
       const title = $('#expTitle').value.trim()
@@ -2482,7 +2525,7 @@
       const sum = draft.splits.reduce((a, s) => a + (Number(s.value) || 0), 0)
       const valid = draft.splitMode === 'percent' ? Math.abs(sum - 100) < 0.02 : Math.abs(sum - total) < 0.02
       if (!valid) return toast(draft.splitMode === 'percent' ? 'El reparto debe sumar 100%.' : 'La suma debe igualar el importe.', 'error')
-      const body = { title, total, recurring: $('#expRec').value === 'true', cycleLabel: $('#expRec').value === 'true' ? 'Mes actual' : 'Eventual', splitMode: draft.splitMode, visibility: $('#expVis') ? $('#expVis').value : draft.visibility, splits: draft.splits.map((s) => ({ memberId: s.memberId, value: Number(s.value) || 0 })) }
+      const body = { title, total, recurring: $('#expRec').value === 'true', cycleLabel: $('#expRec').value === 'true' ? (draft.cycleLabel && draft.cycleLabel !== 'Eventual' ? draft.cycleLabel : 'Mes actual') : 'Eventual', splitMode: draft.splitMode, visibility: $('#expVis') ? $('#expVis').value : draft.visibility, splits: draft.splits.map((s) => ({ memberId: s.memberId, value: Number(s.value) || 0 })) }
       const editing = Boolean(draft.id)
       try {
         if (editing) await api('/expenses/' + draft.id, { method: 'PATCH', body })
@@ -2756,8 +2799,12 @@
       sse.addEventListener('change', () => { if (TOKEN) loadData() })
       sse.addEventListener('error', () => { /* EventSource reintenta solo */ })
     }
-    window.addEventListener('online', () => { if (TOKEN) loadData() })
-    document.addEventListener('visibilitychange', () => { if (!document.hidden && TOKEN) loadData() })
+    window.addEventListener('online', () => { if (TOKEN && DATA) loadData() })
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden || !TOKEN) return
+      if (DATA) loadData()
+      else init()
+    })
 
     // =========================================================
     // TUTORIAL / ONBOARDING
@@ -2814,7 +2861,7 @@
     // =========================================================
     // 12. INICIO
     // =========================================================
-    ;(async function init() {
+    async function init() {
       if (TOKEN) {
         try {
           DATA = await api('/bootstrap')
@@ -2823,10 +2870,17 @@
           connectSSE()
           maybeShowTutorial()
           return
-        } catch { doLogoutLocal(); return }
+        } catch {
+          // Un 401 ya cerró la sesión dentro de api(). Cualquier otro fallo
+          // (sin red, servidor caído) no debe echar a la persona.
+          if (TOKEN) showAuth('offline')
+          return
+        }
       }
       autoResume()
-    })()
+    }
+    window.addEventListener('online', () => { if (TOKEN && !DATA) init() })
+    init()
   </script>
 </body>
 </html>
