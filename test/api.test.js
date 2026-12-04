@@ -24,7 +24,7 @@ const login = (memberId, pin = '1234') => call('/auth/login', { method: 'POST', 
 before(async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'notehome-api-'))
   server = spawn(process.execPath, ['server/index.js'], {
-    env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: dataDir, TZ: 'Europe/Madrid' },
+    env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: dataDir, TZ: 'Europe/Madrid', SUPERADMIN_USER: 'root', SUPERADMIN_PASSWORD: 'clave-de-prueba' },
     stdio: 'ignore',
   })
   for (let i = 0; i < 50; i++) {
@@ -126,4 +126,43 @@ test('categorías y tiendas: solo los admin las cambian', async () => {
   const after = (await call('/bootstrap', { token: admin })).data
   assert.ok(after.stores.includes('Merca'))
   assert.ok(!after.stores.includes('Mercadona'))
+})
+
+async function adminCall(pathname, { method = 'GET', body, token } = {}) {
+  return call('/admin' + pathname, { method, body, token })
+}
+
+test('superadmin: copia diaria, copia manual y descarga', async () => {
+  const login = await adminCall('/login', { method: 'POST', body: { user: 'root', password: 'clave-de-prueba' } })
+  assert.equal(login.status, 200)
+  const token = login.data.token
+  const list = await adminCall('/backups', { token })
+  assert.ok(list.data.backups.some((b) => b.name.endsWith('-diaria.db')), 'se crea una copia al arrancar')
+  const made = await adminCall('/backups', { method: 'POST', token })
+  assert.equal(made.status, 201)
+  const res = await fetch(`${BASE}/admin/backups/${made.data.name}`, { headers: { Authorization: 'Bearer ' + token } })
+  assert.equal(res.status, 200)
+  assert.ok((await res.arrayBuffer()).byteLength > 1000)
+  assert.equal((await fetch(`${BASE}/admin/backups/..%2Fnotehome.db`, { headers: { Authorization: 'Bearer ' + token } })).status, 400)
+})
+
+test('superadmin: borrar una casa exige su código y guarda copia antes', async () => {
+  const token = (await adminCall('/login', { method: 'POST', body: { user: 'root', password: 'clave-de-prueba' } })).data.token
+  const created = await adminCall('/households', { method: 'POST', token, body: { name: 'Casa prueba', memberName: 'Ana' } })
+  assert.equal(created.status, 201)
+  assert.match(created.data.pin, /^\d{4}$/)
+  const id = created.data.id
+  assert.equal((await adminCall('/households/' + id, { method: 'DELETE', token, body: { confirmCode: 'NOPE' } })).status, 400)
+  const removed = await adminCall('/households/' + id, { method: 'DELETE', token, body: { confirmCode: created.data.code } })
+  assert.equal(removed.status, 200)
+  assert.match(removed.data.backup, /antes-de-borrar\.db$/)
+})
+
+test('límite al crear hogares desde la misma conexión', async () => {
+  const statuses = []
+  for (let i = 0; i < 6; i++) {
+    statuses.push((await call('/setup', { method: 'POST', body: { householdName: 'Casa ' + i, name: 'Yo', pin: '4826' } })).status)
+  }
+  assert.deepEqual(statuses.slice(0, 5), [201, 201, 201, 201, 201])
+  assert.equal(statuses[5], 429)
 })

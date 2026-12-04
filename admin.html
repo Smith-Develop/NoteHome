@@ -72,6 +72,17 @@
         </table>
       </div>
     </section>
+
+    <section class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden mt-6">
+      <div class="flex items-center justify-between px-5 py-4 border-b border-slate-100 gap-3">
+        <div>
+          <h2 class="font-extrabold">Copias de seguridad</h2>
+          <p class="text-xs text-slate-500">Se crea una al día y otra antes de borrar una casa. Descarga alguna de vez en cuando para guardarla fuera del servidor.</p>
+        </div>
+        <button onclick="createBackupNow()" class="px-4 py-2 rounded-xl bg-slate-900 text-white font-bold text-sm whitespace-nowrap">Crear copia ahora</button>
+      </div>
+      <div id="backupRows" class="divide-y divide-slate-100 text-sm"></div>
+    </section>
   </div>
 
   <!-- Detalle de casa -->
@@ -103,10 +114,7 @@
             <span class="text-xs font-bold text-slate-600">Nombre del administrador</span>
             <input id="formMemberName" type="text" class="mt-1 w-full bg-slate-100 rounded-xl px-4 py-3 font-semibold focus:outline-none focus:ring-2 focus:ring-slate-900" />
           </label>
-          <label class="block">
-            <span class="text-xs font-bold text-slate-600">PIN (4–6 dígitos)</span>
-            <input id="formPin" type="password" inputmode="numeric" maxlength="6" class="mt-1 w-full bg-slate-100 rounded-xl px-4 py-3 font-semibold focus:outline-none focus:ring-2 focus:ring-slate-900" />
-          </label>
+          <p class="text-xs text-slate-500">Se generará un PIN inicial de 4 dígitos. La persona creará el suyo al entrar por primera vez.</p>
         </div>
         <button class="w-full py-3 rounded-xl bg-slate-900 text-white font-extrabold active:scale-[0.98]">Guardar</button>
       </form>
@@ -177,6 +185,44 @@
         const list = await api('/households')
         households = list.households
         renderHouseholds()
+        await loadBackups()
+      } catch (err) { toast(err.message, true) }
+    }
+
+    const size = (n) => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'
+    let backups = []
+    async function loadBackups() {
+      backups = (await api('/backups')).backups
+      $('#backupRows').innerHTML = backups.map((b, i) => `
+        <div class="flex items-center justify-between gap-3 px-5 py-3">
+          <div class="min-w-0">
+            <p class="font-mono text-xs truncate">${esc(b.name)}</p>
+            <p class="text-xs text-slate-500">${new Date(b.createdAt).toLocaleString('es-ES')} · ${size(b.size)}</p>
+          </div>
+          <button onclick="downloadBackup(${i})" class="px-3 py-1.5 rounded-lg bg-slate-100 font-bold text-xs whitespace-nowrap">Descargar</button>
+        </div>
+      `).join('') || '<p class="px-5 py-6 text-center text-slate-400">Todavía no hay copias.</p>'
+    }
+    async function createBackupNow() {
+      try {
+        const res = await api('/backups', { method: 'POST' })
+        toast('Copia creada: ' + res.name, false)
+        await loadBackups()
+      } catch (err) { toast(err.message, true) }
+    }
+    // La descarga se hace con fetch para enviar el token en la cabecera.
+    async function downloadBackup(index) {
+      const b = backups[index]
+      if (!b) return
+      try {
+        const res = await fetch('/api/admin/backups/' + encodeURIComponent(b.name), { headers: { Authorization: 'Bearer ' + TOKEN } })
+        if (!res.ok) throw new Error('No se pudo descargar la copia.')
+        const url = URL.createObjectURL(await res.blob())
+        const a = document.createElement('a')
+        a.href = url
+        a.download = b.name
+        a.click()
+        setTimeout(() => URL.revokeObjectURL(url), 2000)
       } catch (err) { toast(err.message, true) }
     }
 
@@ -235,7 +281,7 @@
               <div class="flex items-center gap-3 p-2.5 rounded-xl bg-slate-50">
                 <span class="w-9 h-9 rounded-full flex items-center justify-center text-white font-bold" style="background:${esc(m.color)}">${esc(m.name.split(/\s+/).map(x=>x[0]).join('').slice(0,2).toUpperCase())}</span>
                 <div class="flex-1"><p class="font-bold text-sm">${esc(m.name)}${m.role === 'admin' ? ' ★' : ''}</p><p class="text-xs text-slate-400">${m.role === 'admin' ? 'Administrador' : 'Miembro'}${m.active ? '' : ' · inactivo'}</p></div>
-                <button onclick="resetPin('${d.household.id}', '${m.id}', '${esc(m.name)}')" class="px-2.5 py-1.5 rounded-lg bg-slate-200 font-bold text-xs">Resetear PIN</button>
+                ${m.active ? `<button onclick="resetPin('${d.household.id}', '${m.id}')" class="px-2.5 py-1.5 rounded-lg bg-slate-200 font-bold text-xs">Resetear PIN</button>` : ''}
               </div>
             `).join('')}
           </div>
@@ -249,10 +295,12 @@
 
     async function removeHousehold(id) {
       const h = households.find((x) => x.id === id)
-      if (!confirm(`¿Eliminar «${h.name}» y todos sus datos? Esta acción no se puede deshacer.`)) return
+      const typed = prompt(`Vas a eliminar «${h.name}» y todos sus datos.\nAntes se guardará una copia de seguridad.\n\nEscribe el código de la casa (${h.code}) para confirmar:`)
+      if (typed === null) return
+      if (typed.trim().toUpperCase() !== h.code) return toast('El código no coincide. No se ha borrado nada.', true)
       try {
-        await api('/households/' + id, { method: 'DELETE' })
-        toast(`Casa «${h.name}» eliminada.`, false)
+        const res = await api('/households/' + id, { method: 'DELETE', body: { confirmCode: typed.trim() } })
+        toast(`Casa «${h.name}» eliminada. Copia guardada: ${res.backup}`, false)
         await load()
       } catch (err) { toast(err.message, true) }
     }
@@ -263,7 +311,6 @@
       $('#formTitle').textContent = h ? 'Editar casa' : 'Nueva casa'
       $('#formName').value = h ? h.name : ''
       $('#formMemberName').value = ''
-      $('#formPin').value = ''
       $('#formMemberFields').classList.toggle('hidden', !!h)
       $('#formOverlay').classList.remove('hidden')
       $('#formOverlay').classList.add('flex')
@@ -281,20 +328,24 @@
           await api('/households/' + id, { method: 'PATCH', body: { name } })
           toast('Casa renombrada.', false)
         } else {
-          const res = await api('/households', { method: 'POST', body: { name, memberName: $('#formMemberName').value.trim(), pin: $('#formPin').value } })
-          toast(`Casa creada. Código para compartir: ${res.code}`, false)
+          const res = await api('/households', { method: 'POST', body: { name, memberName: $('#formMemberName').value.trim() } })
+          closeForm()
+          await load()
+          alert(`Casa creada.\n\nCódigo de la casa: ${res.code}\nUsuario: ${res.memberName}\nPIN inicial: ${res.pin}\n\nAl entrar por primera vez tendrá que crear su propio PIN.`)
+          return
         }
         closeForm()
         await load()
       } catch (err) { toast(err.message, true) }
     }
 
-    async function resetPin(householdId, memberId, memberName) {
-      const pin = prompt(`Nuevo PIN para ${memberName} (4–6 dígitos):`)
-      if (!pin) return
+    // Solo se pasan identificadores al onclick: meter el nombre (texto de
+    // usuarios) dentro del atributo permitiría inyectar código.
+    async function resetPin(householdId, memberId) {
+      if (!confirm('¿Restablecer el PIN de esta persona? Se cerrará su sesión.')) return
       try {
-        await api(`/households/${householdId}/members/${memberId}/pin`, { method: 'POST', body: { pin } })
-        toast('PIN actualizado.', false)
+        const res = await api(`/households/${householdId}/members/${memberId}/pin`, { method: 'POST' })
+        alert(`Nuevo PIN inicial de ${res.name}: ${res.pin}\n\nAl entrar tendrá que crear su propio PIN.`)
       } catch (err) { toast(err.message, true) }
     }
 

@@ -1,7 +1,8 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { db, uid, nowIso, hashPin, addMemberRow, generateHouseholdCode, addStarterContent } from './db.js'
+import { db, uid, nowIso, hashPin, addMemberRow, generateHouseholdCode, addStarterContent, randomPin } from './db.js'
+import { BACKUP_DIR, createBackup, isBackupName, listBackups } from './backup.js'
 
 // Credenciales del superadmin: configurables por entorno. Si no se cambian,
 // se avisa en la consola de arranque (ver server/index.js).
@@ -53,9 +54,17 @@ function verify(token) {
   }
 }
 
+// Compara textos sin revelar por el tiempo de respuesta cuánto coinciden.
+function sameText(a, b) {
+  const ha = crypto.createHash('sha256').update(String(a)).digest()
+  const hb = crypto.createHash('sha256').update(String(b)).digest()
+  return crypto.timingSafeEqual(ha, hb)
+}
+
 function adminAuth(req, res, next) {
+  // Solo por cabecera: un token en la URL acaba en registros e historial.
   const header = req.headers.authorization || ''
-  const token = header.startsWith('Bearer ') ? header.slice(7) : String(req.query.token || '')
+  const token = header.startsWith('Bearer ') ? header.slice(7) : ''
   const payload = verify(token)
   if (!payload || payload.role !== 'superadmin') {
     return res.status(401).json({ error: 'Acceso de superadmin no válido.' })
@@ -109,7 +118,7 @@ export function registerAdminRoutes(app) {
     }
     const user = String(req.body?.user || '').trim()
     const password = String(req.body?.password || '')
-    if (user !== USER || password !== PASSWORD) {
+    if (!(sameText(user, USER) & sameText(password, PASSWORD))) {
       const next = { count: (entry?.until > Date.now() ? 0 : entry?.count || 0) + 1, until: 0 }
       if (next.count >= 10) next.until = Date.now() + 15 * 60_000
       adminFails.set(ip, next)
@@ -152,13 +161,16 @@ export function registerAdminRoutes(app) {
   app.post('/api/admin/households', adminAuth, (req, res) => {
     const name = String(req.body?.name || '').trim().slice(0, 60)
     const memberName = String(req.body?.memberName || '').trim().slice(0, 40)
-    const pin = String(req.body?.pin || '')
     const color = /^#[0-9a-fA-F]{6}$/.test(req.body?.color || '') ? req.body.color : '#2563EB'
     if (!name) return res.status(400).json({ error: 'Ponle nombre a la casa.' })
     if (!memberName) return res.status(400).json({ error: 'Escribe el nombre del administrador.' })
-    if (!/^[0-9]{4,6}$/.test(pin)) return res.status(400).json({ error: 'El PIN debe tener entre 4 y 6 dígitos.' })
+    // El PIN inicial lo genera el servidor; la persona creará el suyo al entrar.
+    const pin = randomPin()
 
-    let code = String(req.body?.code || '').trim().toUpperCase().slice(0, 6)
+    let code = String(req.body?.code || '').trim().toUpperCase()
+    if (code && !/^[A-Z0-9-]{4,12}$/.test(code)) {
+      return res.status(400).json({ error: 'El código debe tener entre 4 y 12 letras, números o guiones.' })
+    }
     if (!code) code = generateHouseholdCode()
     if (db.prepare('SELECT 1 FROM households WHERE code = ?').get(code)) {
       return res.status(409).json({ error: 'Ese código ya está en uso. Prueba con otro.' })
@@ -166,9 +178,10 @@ export function registerAdminRoutes(app) {
 
     const householdId = uid()
     db.prepare('INSERT INTO households (id, name, code, created_at) VALUES (?, ?, ?, ?)').run(householdId, name, code, nowIso())
-    const memberId = addMemberRow({ householdId, name: memberName, role: 'admin', pin, color })
+    const memberId = addMemberRow({ householdId, name: memberName, role: 'admin', pin, color, mustChangePin: true })
     addStarterContent(householdId, memberId)
-    res.status(201).json({ ok: true, id: householdId, code })
+    console.log(`[notehome] superadmin creó el hogar «${name}» (${code})`)
+    res.status(201).json({ ok: true, id: householdId, code, pin, memberName })
   })
 
   app.patch('/api/admin/households/:id', adminAuth, (req, res) => {
@@ -180,22 +193,48 @@ export function registerAdminRoutes(app) {
     res.json({ ok: true })
   })
 
+  // Restablece el PIN: se genera uno nuevo y la persona creará el suyo al entrar.
   app.post('/api/admin/households/:id/members/:memberId/pin', adminAuth, (req, res) => {
-    const pin = String(req.body?.pin || '')
-    if (!/^[0-9]{4,6}$/.test(pin)) return res.status(400).json({ error: 'El PIN debe tener entre 4 y 6 dígitos.' })
-    const member = db.prepare('SELECT id FROM members WHERE id = ? AND household_id = ?').get(req.params.memberId, req.params.id)
+    const member = db.prepare('SELECT id, name FROM members WHERE id = ? AND household_id = ?').get(req.params.memberId, req.params.id)
     if (!member) return res.status(404).json({ error: 'Esa persona no está en esa casa.' })
+    const pin = randomPin()
     const { hash, salt } = hashPin(pin)
-    db.prepare('UPDATE members SET pin_hash = ?, pin_salt = ? WHERE id = ?').run(hash, salt, req.params.memberId)
+    db.prepare('UPDATE members SET pin_hash = ?, pin_salt = ?, must_change_pin = 1 WHERE id = ?').run(hash, salt, req.params.memberId)
     db.prepare('DELETE FROM sessions WHERE member_id = ?').run(req.params.memberId)
-    res.json({ ok: true })
+    console.log(`[notehome] superadmin restableció el PIN de un miembro del hogar ${req.params.id}`)
+    res.json({ ok: true, pin, name: member.name })
   })
 
   app.delete('/api/admin/households/:id', adminAuth, (req, res) => {
-    const household = db.prepare('SELECT id, name FROM households WHERE id = ?').get(req.params.id)
+    const household = db.prepare('SELECT id, name, code FROM households WHERE id = ?').get(req.params.id)
     if (!household) return res.status(404).json({ error: 'Hogar no encontrado.' })
+    // Hay que escribir el código del hogar para confirmar el borrado.
+    if (String(req.body?.confirmCode || '').trim().toUpperCase() !== household.code) {
+      return res.status(400).json({ error: 'Escribe el código del hogar para confirmar.' })
+    }
+    // Copia antes de borrar: si fue un error, los datos se pueden recuperar.
+    const backup = createBackup('antes-de-borrar')
     db.prepare('DELETE FROM households WHERE id = ?').run(req.params.id)
-    res.json({ ok: true, name: household.name })
+    console.log(`[notehome] superadmin borró el hogar «${household.name}» (${household.code}); copia: ${backup}`)
+    res.json({ ok: true, name: household.name, backup })
+  })
+
+  /* ---- copias de seguridad ---- */
+  app.get('/api/admin/backups', adminAuth, (_req, res) => {
+    res.json({ backups: listBackups() })
+  })
+
+  app.post('/api/admin/backups', adminAuth, (_req, res) => {
+    const name = createBackup('manual')
+    res.status(201).json({ ok: true, name })
+  })
+
+  app.get('/api/admin/backups/:name', adminAuth, (req, res) => {
+    const { name } = req.params
+    if (!isBackupName(name)) return res.status(400).json({ error: 'Nombre de copia no válido.' })
+    const file = path.join(BACKUP_DIR, name)
+    if (!fs.existsSync(file)) return res.status(404).json({ error: 'Esa copia ya no existe.' })
+    res.download(file, name)
   })
 }
 

@@ -22,6 +22,7 @@ import {
 } from './db.js'
 import { vapidPublicKey, notifyHouseholdMembers } from './push.js'
 import { registerAdminRoutes, superAdminCredentials } from './admin.js'
+import { scheduleDailyBackups } from './backup.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const app = express()
@@ -631,13 +632,40 @@ function householdLookup(code) {
   return { household: { id: household.id, name: household.name, code: household.code }, members }
 }
 
-app.get('/api/households/lookup', (req, res) => {
+// Límite sencillo de peticiones por IP para las rutas públicas (sin sesión).
+// shortcut: contador en memoria; pasar a la base de datos si hay varias instancias.
+const rateBuckets = new Map()
+function rateLimit(name, max, windowMs, message) {
+  return (req, res, next) => {
+    const key = name + ':' + (req.ip || 'desconocida')
+    const now = Date.now()
+    const bucket = rateBuckets.get(key)
+    if (!bucket || bucket.reset < now) {
+      rateBuckets.set(key, { count: 1, reset: now + windowMs })
+      return next()
+    }
+    bucket.count += 1
+    if (bucket.count > max) return res.status(429).json({ error: message })
+    next()
+  }
+}
+setInterval(() => {
+  const now = Date.now()
+  for (const [key, bucket] of rateBuckets) if (bucket.reset < now) rateBuckets.delete(key)
+}, 10 * 60_000).unref()
+
+// Buscar códigos de hogar: 60 cada 10 minutos (evita probar códigos al azar).
+const lookupLimit = rateLimit('lookup', 60, 10 * 60_000, 'Demasiadas búsquedas. Espera unos minutos.')
+// Crear hogares: 5 al día por conexión (evita llenar la base de hogares falsos).
+const setupLimit = rateLimit('setup', 5, 24 * 3600_000, 'Has creado demasiados hogares hoy. Vuelve a intentarlo mañana.')
+
+app.get('/api/households/lookup', lookupLimit, (req, res) => {
   const found = householdLookup(req.query.code)
   if (!found) return res.status(404).json({ error: 'No encontramos un hogar con ese código.' })
   res.json(found)
 })
 
-app.post('/api/setup', (req, res) => {
+app.post('/api/setup', setupLimit, (req, res) => {
   const householdName = clean(req.body.householdName, 60)
   const name = clean(req.body.name, 40)
   const pin = req.body.pin
@@ -1886,6 +1914,8 @@ app.use((error, _req, res, _next) => {
   console.error('[notehome]', error)
   res.status(500).json({ error: 'Algo salió mal. Inténtalo de nuevo.' })
 })
+
+scheduleDailyBackups()
 
 app.listen(PORT, HOST, () => {
   console.log(`\n🏠  Panel Hogar en http://localhost:${PORT}`)
