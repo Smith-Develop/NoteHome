@@ -43,13 +43,16 @@ function dueFor(member, tasks, { onlyMine = false } = {}) {
   )
 }
 
-export function buildReminder(kind, member, tasks, { urgentShopping = 0 } = {}) {
+export function buildReminder(kind, member, tasks, extra = {}) {
+  const urgentShopping = extra.urgentShopping || 0
   const firstName = String(member.name || '').split(' ')[0]
   if (kind === 'morning') {
     const due = dueFor(member, tasks)
     const overdue = due.filter((t) => t.state === 'overdue')
     const today = due.filter((t) => t.state === 'today')
     const parts = []
+    const events = extra.events || []
+    if (events.length) parts.push(`📅 ${events.slice(0, 3).map((e) => (e.time ? `${e.time} ${e.title}` : e.title)).join(', ')}.`)
     if (today.length) parts.push(`Hoy: ${listNames(today)}.`)
     if (overdue.length) parts.push(`Atrasada${overdue.length > 1 ? 's' : ''}: ${listNames(overdue, 2)}.`)
     if (urgentShopping) parts.push(`🛒 ${urgentShopping} ${urgentShopping === 1 ? 'cosa urgente' : 'cosas urgentes'} en la compra.`)

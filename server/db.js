@@ -160,6 +160,34 @@ CREATE TABLE IF NOT EXISTS product_memory (
   PRIMARY KEY (household_id, key)
 );
 
+-- Agenda familiar. member_ids: para quién es (JSON; vacío = toda la casa).
+CREATE TABLE IF NOT EXISTS events (
+  id TEXT PRIMARY KEY,
+  household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  date TEXT NOT NULL,
+  time TEXT NOT NULL DEFAULT '',
+  repeat TEXT NOT NULL DEFAULT 'none',
+  member_ids TEXT NOT NULL DEFAULT '[]',
+  notes TEXT NOT NULL DEFAULT '',
+  created_by TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_events_household ON events(household_id, date);
+
+-- Menú semanal: un plato por día y comida, con sus ingredientes (JSON).
+CREATE TABLE IF NOT EXISTS meals (
+  id TEXT PRIMARY KEY,
+  household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+  date TEXT NOT NULL,
+  slot TEXT NOT NULL,
+  title TEXT NOT NULL,
+  ingredients TEXT NOT NULL DEFAULT '[]',
+  created_by TEXT,
+  updated_at TEXT NOT NULL,
+  UNIQUE (household_id, date, slot)
+);
+
 -- Migraciones de datos que solo deben ejecutarse una vez.
 CREATE TABLE IF NOT EXISTS migrations (
   name TEXT PRIMARY KEY,
@@ -182,6 +210,24 @@ CREATE INDEX IF NOT EXISTS idx_expense_splits_expense ON expense_splits(expense_
 `)
 
 // Migraciones: añaden columnas nuevas a bases de datos existentes.
+try {
+  // Turnos de una tarea: lista ordenada de personas (JSON).
+  db.exec("ALTER TABLE tasks ADD COLUMN rotation TEXT NOT NULL DEFAULT '[]'")
+} catch {
+  /* la columna ya existe */
+}
+try {
+  // A quién le tocaba antes de completarla (para poder deshacer el turno).
+  db.exec('ALTER TABLE completions ADD COLUMN assigned_before TEXT')
+} catch {
+  /* la columna ya existe */
+}
+try {
+  // Quién adelantó el dinero de un gasto (NULL en los gastos antiguos).
+  db.exec('ALTER TABLE expenses ADD COLUMN paid_by TEXT')
+} catch {
+  /* la columna ya existe */
+}
 try {
   // Recordatorios: hora de la mañana ('' = desactivado) y aviso de la tarde.
   db.exec("ALTER TABLE members ADD COLUMN reminder_morning TEXT NOT NULL DEFAULT '08:30'")
@@ -690,6 +736,7 @@ export function ensureDemo() {
   const expenses = [
     {
       id: 'e_alquiler',
+      paidBy: 'm_papa',
       title: 'Alquiler / Renta del piso',
       total: 1100,
       recurring: 1,
@@ -705,6 +752,7 @@ export function ensureDemo() {
     },
     {
       id: 'e_luz',
+      paidBy: 'm_mama',
       title: 'Factura luz y energía',
       total: 120,
       recurring: 1,
@@ -735,8 +783,8 @@ export function ensureDemo() {
   ]
 
   const insertExpense = db.prepare(
-    `INSERT INTO expenses (id, household_id, title, total, recurring, cycle_label, split_mode, visibility, created_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO expenses (id, household_id, title, total, recurring, cycle_label, split_mode, visibility, paid_by, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
   const insertSplit = db.prepare(
     `INSERT INTO expense_splits (expense_id, member_id, value, paid, paid_at) VALUES (?, ?, ?, ?, ?)`,
@@ -752,16 +800,18 @@ export function ensureDemo() {
       exp.cycleLabel,
       exp.splitMode,
       exp.visibility,
+      exp.paidBy || null,
       'm_papa',
       new Date(Date.now() - 30 * 24 * 3600_000).toISOString(),
     )
     for (const sp of exp.splits) {
+      const paid = sp.paid || sp.memberId === exp.paidBy
       insertSplit.run(
         exp.id,
         sp.memberId,
         sp.value,
-        sp.paid ? 1 : 0,
-        sp.paid ? new Date(Date.now() - (sp.hoursAgo || 1) * 3600_000).toISOString() : null,
+        paid ? 1 : 0,
+        paid ? new Date(Date.now() - (sp.hoursAgo || 1) * 3600_000).toISOString() : null,
       )
     }
   }

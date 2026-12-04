@@ -111,6 +111,7 @@
   <div id="app" class="app-shell hidden">
 
     <!-- Header: botón volver + nombre de la casa + usuario logado a la derecha -->
+    <p id="offlineBanner" class="offline-banner" role="status" hidden></p>
     <header class="app-header">
       <div class="header-top">
         <div class="header-left">
@@ -189,10 +190,9 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h4"/></svg>
         <span>Gastos</span>
       </button>
-      <button type="button" class="bottom-btn" data-tab="actividad" onclick="switchTab('actividad')">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
-        <span>Actividad</span>
-        <i class="bottom-dot" id="navActivityDot" hidden></i>
+      <button type="button" class="bottom-btn" data-tab="agenda" onclick="switchTab('agenda')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>
+        <span>Agenda</span>
       </button>
     </nav>
 

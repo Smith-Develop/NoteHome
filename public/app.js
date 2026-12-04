@@ -5,8 +5,9 @@
 // =========================================================
 const $ = (s) => document.querySelector(s)
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
-const money = (n) => (Number(n) || 0).toFixed(2) + ' €'
-const money0 = (n) => Math.round(Number(n) || 0) + ' €'
+// Importes en formato español: 1.234,50 €
+const money = (n) => (Number(n) || 0).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €'
+const money0 = (n) => Math.round(Number(n) || 0).toLocaleString('es-ES') + ' €'
 
 function initials(name) {
   const p = String(name || '?').trim().split(/\s+/).filter(Boolean)
@@ -47,6 +48,48 @@ const REC_LABEL = { none: 'Una vez', daily: 'Diaria', weekdays: 'L–V', weekly:
 const MEMBER_COLORS = ['#2563EB', '#E11D48', '#059669', '#D97706', '#7C3AED', '#0891B2', '#DB2777', '#4D7C0F']
 
 // action opcional: { label, run } muestra un botón (p. ej. «Deshacer»).
+// ---- ventanas de confirmación con el diseño de la app ----
+// Sustituyen a confirm() y prompt() del navegador. Devuelven una promesa:
+// askConfirm → true/false; askText → texto o null si se cancela.
+function openDialog({ title, message = '', okLabel = 'Aceptar', danger = false, input = null }) {
+  return new Promise((resolve) => {
+    const host = document.createElement('div')
+    host.className = 'dialog-overlay'
+    host.innerHTML = `
+      <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="dialogTitle">
+        <h2 id="dialogTitle">${esc(title)}</h2>
+        ${message ? `<p>${esc(message)}</p>` : ''}
+        ${input ? `<input class="dialog-input" type="${input.type || 'text'}" value="${esc(input.value || '')}" placeholder="${esc(input.placeholder || '')}" ${input.inputmode ? `inputmode="${input.inputmode}"` : ''} maxlength="${input.maxlength || 80}" />` : ''}
+        <div class="dialog-actions">
+          <button type="button" class="btn-ghost" data-act="cancel">Cancelar</button>
+          <button type="button" class="${danger ? 'btn-danger' : 'btn-dark'}" data-act="ok">${esc(okLabel)}</button>
+        </div>
+      </div>`
+    const previous = document.activeElement
+    const field = host.querySelector('.dialog-input')
+    const done = (ok) => {
+      host.remove()
+      document.removeEventListener('keydown', onKey, true)
+      if (previous && document.contains(previous)) previous.focus({ preventScroll: true })
+      resolve(input ? (ok ? field.value : null) : ok)
+    }
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.stopPropagation(); done(false) }
+      if (e.key === 'Enter' && (field || document.activeElement?.dataset.act === 'ok')) { e.preventDefault(); done(true) }
+    }
+    host.addEventListener('click', (e) => {
+      if (e.target === host) return done(false)
+      const act = e.target.closest('[data-act]')?.dataset.act
+      if (act) done(act === 'ok')
+    })
+    document.addEventListener('keydown', onKey, true)
+    document.body.appendChild(host)
+    setTimeout(() => (field || host.querySelector('[data-act="ok"]')).focus(), 30)
+  })
+}
+const askConfirm = (title, message, opts = {}) => openDialog({ title, message, ...opts })
+const askText = (title, message, input = {}, opts = {}) => openDialog({ title, message, input, ...opts })
+
 function toast(msg, tone, action) {
   if (!msg) return
   const host = $('#toastHost')
@@ -78,7 +121,7 @@ let TOKEN = localStorage.getItem(TOKEN_KEY)
 let DATA = null
 // Cada pantalla tiene su dirección (/compras, /tareas…): así funcionan el
 // botón Atrás del móvil y los enlaces de las notificaciones.
-const TAB_PATHS = { home: '/', compras: '/compras', tareas: '/tareas', gastos: '/gastos', actividad: '/actividad' }
+const TAB_PATHS = { home: '/', compras: '/compras', tareas: '/tareas', gastos: '/gastos', agenda: '/agenda', actividad: '/actividad' }
 function tabFromPath(path) {
   return Object.keys(TAB_PATHS).find((tab) => TAB_PATHS[tab] === path) || 'home'
 }
@@ -96,8 +139,131 @@ async function api(path, { method = 'GET', body } = {}) {
     if (inflight.has(key)) throw new Error('')
     inflight.add(key)
   }
-  try { return await apiRequest(path, method, body) } finally { if (method !== 'GET') inflight.delete(key) }
+  try {
+    return await apiRequest(path, method, body)
+  } catch (e) {
+    if (e.offline && canQueue(path, method)) return queueAction(path, method, body)
+    throw e
+  } finally { if (method !== 'GET') inflight.delete(key) }
 }
+// ---- uso sin conexión ----
+// Se guarda en el móvil la última información recibida. Sin red, la app la
+// muestra y deja marcar compras, añadir productos, cambiar cantidades y
+// completar tareas: esas acciones se apuntan en una cola y se envían solas
+// al volver la conexión.
+const CACHE_KEY = 'notehome.cache'
+const OUTBOX_KEY = 'notehome.outbox'
+let isOffline = false
+
+function saveCache() {
+  try { if (DATA) localStorage.setItem(CACHE_KEY, JSON.stringify(DATA)) } catch { /* sin espacio o sin almacenamiento */ }
+}
+function readCache() {
+  try { return JSON.parse(localStorage.getItem(CACHE_KEY) || 'null') } catch { return null }
+}
+function clearOfflineData() {
+  try { localStorage.removeItem(CACHE_KEY); localStorage.removeItem(OUTBOX_KEY) } catch { /* nada */ }
+}
+function readOutbox() {
+  try { const list = JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]'); return Array.isArray(list) ? list : [] } catch { return [] }
+}
+function writeOutbox(list) {
+  try { localStorage.setItem(OUTBOX_KEY, JSON.stringify(list)) } catch { /* nada */ }
+}
+
+function setOffline(on) {
+  isOffline = on
+  const banner = document.getElementById('offlineBanner')
+  if (!banner) return
+  const pending = readOutbox().length
+  banner.hidden = !on && !pending
+  banner.textContent = on
+    ? `📡 Sin conexión · ves lo último guardado${pending ? ` · ${pending} cambio${pending === 1 ? '' : 's'} por enviar` : '. Lo que marques se enviará al volver.'}`
+    : `Enviando ${pending} cambio${pending === 1 ? '' : 's'} guardado${pending === 1 ? '' : 's'}…`
+}
+
+// Acciones que se pueden hacer sin red.
+const QUEUEABLE = [
+  ['POST', /^\/shopping\/[^/]+\/(buy|undo)$/],
+  ['POST', /^\/shopping\/bulk$/],
+  ['PATCH', /^\/shopping\/[^/]+$/],
+  ['POST', /^\/tasks\/[^/]+\/(complete|undo)$/],
+]
+const canQueue = (path, method) => QUEUEABLE.some(([m, re]) => m === method && re.test(path))
+
+// Refleja en pantalla, sin esperar al servidor, lo que se ha puesto en cola.
+function applyLocal(path, method, body) {
+  if (!DATA) return {}
+  const now = new Date().toISOString()
+  let m
+  if ((m = path.match(/^\/shopping\/([^/]+)\/(buy|undo)$/))) {
+    const item = DATA.shopping.find((i) => i.id === m[1])
+    if (item) Object.assign(item, m[2] === 'buy' ? { status: 'bought', boughtBy: DATA.me.id, boughtAt: now } : { status: 'pending', boughtBy: null, boughtAt: null })
+  } else if (path === '/shopping/bulk') {
+    const items = (body.items || []).filter((it) => !DATA.shopping.some((i) => i.status === 'pending' && normName(i.name) === normName(it.name)))
+    for (const it of items) {
+      DATA.shopping.unshift({
+        id: 'tmp-' + Math.random().toString(36).slice(2, 9), name: it.name, qty: it.qty || 1, unit: it.unit || 'ud',
+        category: it.category || 'otros', stores: it.stores || [], store: (it.stores || [])[0] || '', note: '', priority: false,
+        status: 'pending', addedBy: DATA.me.id, createdAt: now,
+      })
+    }
+    return { count: items.length, skipped: (body.items || []).length - items.length }
+  } else if ((m = path.match(/^\/shopping\/([^/]+)$/))) {
+    const item = DATA.shopping.find((i) => i.id === m[1])
+    if (item) Object.assign(item, body)
+  } else if ((m = path.match(/^\/tasks\/([^/]+)\/(complete|undo)$/))) {
+    const task = DATA.tasks.find((t) => t.id === m[1])
+    if (task && m[2] === 'complete') {
+      if (task.multiPerDay) task.completionsToday = (Number(task.completionsToday) || 0) + 1
+      else Object.assign(task, { isDone: true, state: 'done', completedBy: DATA.me.id, completedAt: now })
+    } else if (task) Object.assign(task, { isDone: false, state: 'today', completedBy: null, completedAt: null })
+  }
+  return {}
+}
+
+function queueAction(path, method, body) {
+  const outbox = readOutbox()
+  outbox.push({ path, method, body, at: Date.now() })
+  writeOutbox(outbox)
+  const result = applyLocal(path, method, body)
+  saveCache()
+  setOffline(true)
+  if (DATA) renderAll()
+  return { ok: true, queued: true, ...result }
+}
+
+// Envía la cola en orden. Si vuelve a fallar la red, se para y se reintenta
+// más tarde; si el servidor rechaza una acción (p. ej. un producto que otro
+// ya quitó), se descarta.
+// shortcut: lo añadido sin red y luego tocado sin red (ids «tmp-») se descarta
+// al enviar; mejorar si se ve que pasa a menudo.
+let flushing = false
+async function flushOutbox() {
+  if (flushing || !TOKEN) return
+  flushing = true
+  try {
+    let outbox = readOutbox()
+    if (outbox.length) setOffline(false)
+    while (outbox.length) {
+      const entry = outbox[0]
+      if (!/\/tmp-/.test(entry.path)) {
+        try {
+          await apiRequest(entry.path, entry.method, entry.body)
+        } catch (e) {
+          if (e.offline) { setOffline(true); return }
+          console.warn('[sin conexión] acción descartada', entry.path, e.message)
+        }
+      }
+      outbox = readOutbox().slice(1)
+      writeOutbox(outbox)
+    }
+    setOffline(false)
+  } finally {
+    flushing = false
+  }
+}
+
 async function apiRequest(path, method, body) {
   const headers = {}
   if (body !== undefined) headers['Content-Type'] = 'application/json'
@@ -106,7 +272,9 @@ async function apiRequest(path, method, body) {
   try {
     res = await fetch('/api' + path, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined })
   } catch {
-    throw new Error('Sin conexión con el servidor.')
+    const error = new Error('Sin conexión con el servidor.')
+    error.offline = true
+    throw error
   }
   const text = await res.text()
   let data = null
@@ -139,10 +307,10 @@ function rememberHousehold(household) {
   const list = [{ code: household.code, name: household.name || household.code }, ...rest].slice(0, 8)
   try { localStorage.setItem(HOUSES_KEY, JSON.stringify(list)) } catch { /* sin almacenamiento */ }
 }
-function forgetHousehold(index) {
+async function forgetHousehold(index) {
   const h = savedHouseholds()[index]
   if (!h) return
-  if (!confirm(`¿Quitar «${h.name}» de la lista de este dispositivo? Podrás volver a entrar con su código.`)) return
+  if (!(await askConfirm(`¿Quitar «${h.name}» de la lista de este dispositivo? Podrás volver a entrar con su código.`, '', { okLabel: 'Sí, seguir' }))) return
   try { localStorage.setItem(HOUSES_KEY, JSON.stringify(savedHouseholds().filter((x) => x.code !== h.code))) } catch { /* nada */ }
   if (localStorage.getItem(CODE_KEY) === h.code) { localStorage.removeItem(CODE_KEY); localStorage.removeItem(PROFILE_KEY) }
   showAuth(savedHouseholds().length ? 'houses' : 'welcome')
@@ -389,6 +557,7 @@ async function enterApp(token) {
 }
 
 function doLogoutLocal() {
+  clearOfflineData()
   TOKEN = null
   localStorage.removeItem(TOKEN_KEY)
   DATA = null
@@ -440,10 +609,15 @@ function loadData() {
     do {
       reloadAgain = false
       try {
+        if (readOutbox().length) await flushOutbox()
         DATA = await api('/bootstrap')
+        saveCache()
+        if (isOffline) setOffline(false)
         renderAll()
       } catch (e) {
         if (!TOKEN) return
+        // Sin red no se molesta con avisos: la franja de arriba ya lo dice.
+        if (e.offline && DATA) { setOffline(true); return }
         toast(e.message, 'error')
         return
       }
@@ -481,7 +655,11 @@ function renderHeader() {
   $('#houseName').textContent = DATA.household.name
   // En la cabecera solo se ve, arriba a la derecha, la persona logada.
   const meData = DATA.me
+  // Actividad vive en la campana de la cabecera (la barra inferior es para la agenda).
   $('#profileBar').innerHTML = `
+    <button onclick="switchTab('actividad')" class="bell-btn ${currentTab === 'actividad' ? 'is-active' : ''}" aria-label="Actividad${DATA.unread ? ` (${DATA.unread} novedades)` : ''}">
+      🔔${DATA.unread && currentTab !== 'actividad' ? `<i class="bell-dot">${DATA.unread > 9 ? '9+' : DATA.unread}</i>` : ''}
+    </button>
     <button onclick="openSettings()" class="profile is-me" title="${esc(meData.name)} · Familia y ajustes">
       ${avatar(meData, 28)}
       <span class="profile-name">${esc(meData.name)}</span>
@@ -549,12 +727,14 @@ function renderBadges() {
 function updateFab() {
   const host = document.getElementById('fabHost')
   if (!host) return
-  host.classList.toggle('hidden', !(currentTab === 'tareas' || currentTab === 'gastos'))
+  host.classList.toggle('hidden', !['tareas', 'gastos', 'agenda'].includes(currentTab))
 }
 
 // Marca el botón activo de la barra inferior según la pantalla y el botón
 // de volver del header (solo visible fuera de la pantalla de inicio).
 function updateBottomNav() {
+  // La campana de Actividad de la cabecera cambia según la pantalla y las novedades.
+  if (DATA) renderHeader()
   document.querySelectorAll('.bottom-btn[data-tab]').forEach((btn) => {
     const active = btn.dataset.tab === currentTab
     btn.classList.toggle('is-active', active)
@@ -627,6 +807,7 @@ function renderView() {
   else if (currentTab === 'tareas') c.innerHTML = renderTasks()
   else if (currentTab === 'gastos') c.innerHTML = renderExpenses()
   else if (currentTab === 'actividad') c.innerHTML = renderActivity()
+  else if (currentTab === 'agenda') c.innerHTML = renderAgenda()
   if (focusedId) {
     const el = document.getElementById(focusedId)
     if (el) {
@@ -864,6 +1045,143 @@ function addSuggested(index) {
   if (s) sendShopItems([{ name: s.name, qty: s.qty || 1, unit: s.unit || 'ud', category: s.category }])
 }
 
+// ---- menú semanal ----
+// Comida y cena de cada día, con sus ingredientes. Un toque pasa los
+// ingredientes a la lista de la compra (con categoría automática).
+let shopMode = (() => { try { return localStorage.getItem('notehome.shopMode') || 'list' } catch { return 'list' } })()
+let menuWeek = 0
+const MEAL_SLOTS = [['comida', '☀️ Comida'], ['cena', '🌙 Cena']]
+
+function setShopMode(mode) {
+  shopMode = mode
+  try { localStorage.setItem('notehome.shopMode', mode) } catch { /* sin almacenamiento */ }
+  renderView()
+}
+function mealAt(date, slot) { return (DATA.meals || []).find((m) => m.date === date && m.slot === slot) }
+function menuWeekDays() {
+  const today = dateOf(DATA.today)
+  const monday = plusDays(DATA.today, -((today.getDay() + 6) % 7) + menuWeek * 7)
+  return Array.from({ length: 7 }, (_, i) => plusDays(monday, i))
+}
+
+function renderMenu() {
+  const days = menuWeekDays()
+  const first = dateOf(days[0])
+  const last = dateOf(days[6])
+  const range = `${first.getDate()} ${first.toLocaleDateString('es-ES', { month: 'short' })} – ${last.getDate()} ${last.toLocaleDateString('es-ES', { month: 'short' })}`
+  const weekMeals = days.flatMap((d) => MEAL_SLOTS.map(([slot]) => mealAt(d, slot))).filter(Boolean)
+  const withIngredients = weekMeals.filter((m) => m.ingredients.length)
+  const ingredientCount = withIngredients.reduce((n, m) => n + m.ingredients.length, 0)
+  return `
+    <div class="menu-head">
+      <button type="button" class="menu-arrow" onclick="menuWeek--; renderView()" aria-label="Semana anterior">‹</button>
+      <div><p class="menu-title">${menuWeek === 0 ? 'Esta semana' : menuWeek === 1 ? 'La semana que viene' : menuWeek === -1 ? 'La semana pasada' : 'Semana'}</p><p class="menu-range">${esc(range)}</p></div>
+      <button type="button" class="menu-arrow" onclick="menuWeek++; renderView()" aria-label="Semana siguiente">›</button>
+    </div>
+    ${withIngredients.length ? `
+      <div class="menu-cta">
+        <button type="button" class="btn-primary" onclick="mealsToShopping(${JSON.stringify(withIngredients.map((m) => m.id)).replace(/"/g, '&quot;')})">🛒 Añadir a la lista los ${ingredientCount} ingredientes de la semana</button>
+      </div>` : ''}
+    ${days.map((day) => {
+      const d = dateOf(day)
+      return `
+        <div class="group-head ${day === DATA.today ? 'is-today' : ''}"><b aria-hidden="true">${day === DATA.today ? '📍' : ''}</b> ${esc(d.toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric' }))}<i></i></div>
+        ${MEAL_SLOTS.map(([slot, label]) => {
+          const meal = mealAt(day, slot)
+          return `
+            <button type="button" class="meal-row ${meal ? '' : 'is-empty'}" onclick="openMealSheet('${day}', '${slot}')">
+              <span class="meal-slot">${label}</span>
+              <span class="meal-copy">${meal ? `<span class="meal-title">${esc(meal.title)}</span>${meal.ingredients.length ? `<span class="meal-ing">${esc(meal.ingredients.slice(0, 4).join(', '))}${meal.ingredients.length > 4 ? '…' : ''}</span>` : ''}` : '<span class="meal-add">+ Añadir plato</span>'}</span>
+            </button>`
+        }).join('')}`
+    }).join('')}
+  `
+}
+
+let mealDraft = null
+function openMealSheet(date, slot) {
+  const meal = mealAt(date, slot)
+  mealDraft = { date, slot, id: meal?.id || null, title: meal?.title || '', ingredients: (meal?.ingredients || []).join('\n') }
+  renderMealSheet()
+  const label = MEAL_SLOTS.find(([s]) => s === slot)[1]
+  openModal(`${label} · ${dateOf(date).toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric' })}`)
+}
+function renderMealSheet() {
+  const d = mealDraft
+  const dishes = DATA.mealSuggestions || []
+  $('#modalBody').innerHTML = `
+    <label class="field"><span>Plato</span>
+      <input id="mealTitle" type="text" maxlength="120" list="dishList" value="${esc(d.title)}" placeholder="Ej. Lentejas con chorizo" onchange="mealDishPicked(this.value)" />
+    </label>
+    <datalist id="dishList">${dishes.map((x) => `<option value="${esc(x.title)}"></option>`).join('')}</datalist>
+    ${dishes.length ? `
+      <p class="shop-mini-label">Platos de otras semanas</p>
+      <div class="chip-row is-wrap" style="margin-bottom:0.7rem;">${dishes.slice(0, 8).map((x, i) => `<button type="button" class="suggestion" onclick="mealUseDish(${i})">${esc(x.title)}</button>`).join('')}</div>` : ''}
+    <label class="field"><span>Ingredientes (uno por línea o separados por comas)</span>
+      <textarea id="mealIngredients" rows="5" placeholder="lentejas&#10;chorizo&#10;2 zanahorias">${esc(d.ingredients)}</textarea>
+    </label>
+    <div class="sheet-actions">
+      <button type="button" class="btn-dark" onclick="saveMeal(true)">Guardar y añadir ingredientes a la lista</button>
+      <button type="button" class="btn-ghost" onclick="saveMeal(false)">Solo guardar el plato</button>
+      ${d.id ? `<button type="button" class="btn-ghost" style="color:var(--rose);" onclick="removeMeal()">Quitar del menú</button>` : ''}
+    </div>
+  `
+}
+function mealDraftFromForm() {
+  if (!mealDraft || !document.getElementById('mealTitle')) return
+  mealDraft.title = $('#mealTitle').value
+  mealDraft.ingredients = $('#mealIngredients').value
+}
+// Si se elige un plato ya conocido y no hay ingredientes, se rellenan.
+function mealDishPicked(value) {
+  const dish = (DATA.mealSuggestions || []).find((x) => normName(x.title) === normName(value))
+  if (dish && !$('#mealIngredients').value.trim()) $('#mealIngredients').value = dish.ingredients.join('\n')
+}
+function mealUseDish(index) {
+  const dish = (DATA.mealSuggestions || [])[index]
+  if (!dish) return
+  mealDraftFromForm()
+  mealDraft.title = dish.title
+  mealDraft.ingredients = dish.ingredients.join('\n')
+  renderMealSheet()
+}
+function splitIngredients(text) {
+  return String(text || '').split(/\n|,|;/).map((x) => x.trim().replace(/\s+/g, ' ')).filter(Boolean)
+}
+async function saveMeal(addToList) {
+  mealDraftFromForm()
+  const d = mealDraft
+  if (!d.title.trim()) return toast('Escribe el plato.', 'error')
+  const ingredients = splitIngredients(d.ingredients)
+  try {
+    await api('/meals', { method: 'PUT', body: { date: d.date, slot: d.slot, title: d.title.trim(), ingredients } })
+    await loadData()
+    closeModal()
+    if (addToList && ingredients.length) {
+      const meal = mealAt(d.date, d.slot)
+      if (meal) return mealsToShopping([meal.id])
+    }
+    toast('Plato guardado.', 'ok')
+  } catch (e) { toast(e.message, 'error') }
+}
+async function removeMeal() {
+  const d = mealDraft
+  try {
+    await api('/meals', { method: 'PUT', body: { date: d.date, slot: d.slot, title: '' } })
+    closeModal()
+    await loadData()
+  } catch (e) { toast(e.message, 'error') }
+}
+async function mealsToShopping(ids) {
+  try {
+    const result = await api('/meals/to-shopping', { method: 'POST', body: { ids } })
+    await loadData()
+    toast(result.count
+      ? `Añadidos ${result.count} ingrediente${result.count === 1 ? '' : 's'} a la lista${result.skipped ? ` · ${result.skipped} ya estaba${result.skipped === 1 ? '' : 'n'}` : ''}`
+      : 'Esos ingredientes ya estaban en la lista.', 'ok')
+  } catch (e) { toast(e.message, 'error') }
+}
+
 // ---- lista ----
 function shopRow(i) {
   const bought = i.status === 'bought'
@@ -917,9 +1235,18 @@ function renderShopping() {
   groups = groups.filter((g) => g.items.length)
   groups.forEach((g) => g.items.sort((a, b) => (b.priority - a.priority) || a.name.localeCompare(b.name, 'es')))
 
+  const modeTabs = `
+    <div class="shop-tabs" role="tablist" aria-label="Compras">
+      <button type="button" role="tab" aria-selected="${shopMode === 'list'}" class="${shopMode === 'list' ? 'is-active' : ''}" onclick="setShopMode('list')">🛒 Lista</button>
+      <button type="button" role="tab" aria-selected="${shopMode === 'menu'}" class="${shopMode === 'menu' ? 'is-active' : ''}" onclick="setShopMode('menu')">🍽️ Menú semanal</button>
+    </div>`
+  if (shopMode === 'menu') {
+    return `<section class="panel shop" aria-labelledby="shoppingTitle"><h2 class="sr-only" id="shoppingTitle">Menú semanal</h2>${modeTabs}${renderMenu()}</section>`
+  }
   return `
     <section class="panel shop" aria-labelledby="shoppingTitle">
       <h2 class="sr-only" id="shoppingTitle">Lista de la compra</h2>
+      ${modeTabs}
       <form class="shop-adder" onsubmit="addFromBar(event)" autocomplete="off">
         <div class="quick-form">
           <input id="quickShopInput" type="text" autocomplete="off" enterkeyhint="done" value="${esc(shopText)}" oninput="shopTextChanged(this.value)" placeholder="¿Qué falta? Ej. 2 leche, pan…" class="quick-input" aria-label="Añadir productos" />
@@ -993,7 +1320,7 @@ async function undoShopping(id) {
 }
 async function clearBought() {
   const n = DATA.shopping.filter((i) => i.status === 'bought').length
-  if (!confirm(`¿Quitar ${n} producto(s) del carro?`)) return
+  if (!(await askConfirm(`¿Quitar ${n} producto(s) del carro?`, '', { okLabel: 'Sí, seguir' }))) return
   try {
     await api('/shopping/clear-bought', { method: 'POST' })
     await loadData()
@@ -1105,7 +1432,7 @@ async function saveItemSheet() {
 
 async function removeShopping(id) {
   const item = DATA.shopping.find((x) => x.id === id)
-  if (!confirm(`¿Quitar «${item ? item.name : 'este producto'}» de la lista?`)) return
+  if (!(await askConfirm(`¿Quitar «${item ? item.name : 'este producto'}» de la lista?`, '', { okLabel: 'Sí, seguir' }))) return
   try {
     await api('/shopping/' + id, { method: 'DELETE' })
     closeModal()
@@ -1137,6 +1464,10 @@ function renderHomeToday() {
     .sort((a, b) => (b.state === 'overdue') - (a.state === 'overdue') || (b.assignedTo === DATA.me.id) - (a.assignedTo === DATA.me.id))
   const urgent = DATA.shopping.filter((i) => i.status === 'pending' && i.priority).length
   const myPending = DATA.summary.expensesPending || 0
+  const todayEvents = eventsOn(DATA.today)
+  const eventRows = todayEvents.map((e) => `
+    <button type="button" class="today-link" onclick="agendaPick(DATA.today); switchTab('agenda')">📅 <span>${e.time ? `<b>${esc(e.time)}</b> ` : ''}${esc(e.title)}${e.memberIds && e.memberIds.length ? ` · ${esc(eventFor(e))}` : ''}</span><b>›</b></button>
+  `).join('')
   const rows = due.slice(0, 4).map((t) => `
     <div class="today-row">
       <button onclick="handleTaskTap('${t.id}')" class="today-check" aria-label="Completar ${esc(t.title)}"></button>
@@ -1153,8 +1484,8 @@ function renderHomeToday() {
   ].join('')
   return `
     <p class="today-hello">${hello}, ${esc(DATA.me.name)}</p>
-    <p class="today-sub">${due.length || extra ? 'Esto es lo que toca hoy' : 'Todo al día 🎉 No hay nada pendiente para hoy.'}</p>
-    ${rows || extra ? `<div class="today-list">${rows}${more}${extra}</div>` : ''}
+    <p class="today-sub">${due.length || extra || todayEvents.length ? 'Esto es lo que toca hoy' : 'Todo al día 🎉 No hay nada pendiente para hoy.'}</p>
+    ${eventRows || rows || extra ? `<div class="today-list">${eventRows}${rows}${more}${extra}</div>` : ''}
   `
 }
 
@@ -1165,7 +1496,9 @@ function taskMeta(t) {
   else if (!t.isDone && t.dueDate && t.state === 'overdue') parts.push(`<span class="meta-late">Atrasada · ${esc(shortDate(t.dueDate))}</span>`)
   else if (!t.isDone && t.dueDate && t.state === 'upcoming') parts.push(esc(shortDate(t.dueDate)))
   if (t.recurrence !== 'none') parts.push(esc(REC_LABEL[t.recurrence] || t.recurrence) + (t.recurrence === 'weekly' && Number.isInteger(t.weekday) && t.weekday >= 0 ? ' (' + WEEKDAYS[t.weekday].toLowerCase() + ')' : ''))
-  if (t.assignedTo) parts.push(t.assignedTo === DATA.me.id ? '👤 Tú' : '👤 ' + esc((memberById(t.assignedTo) || {}).name || 'Asignada'))
+  const who = t.assignedTo === DATA.me.id ? 'Tú' : esc((memberById(t.assignedTo) || {}).name || 'Asignada')
+  if (t.assignedTo && Array.isArray(t.rotation) && t.rotation.length > 1) parts.push(`🔁 Turno de ${t.assignedTo === DATA.me.id ? 'ti' : who}`)
+  else if (t.assignedTo) parts.push('👤 ' + who)
   if (t.visibility === 'selected') parts.push('🔒 Privada')
   if (t.isDone) {
     const who = memberById(t.completedBy)
@@ -1176,6 +1509,23 @@ function taskMeta(t) {
 
 let taskFilter = 'all'
 function setTaskFilter(value) { taskFilter = value; renderView() }
+
+// Reparto justo: quién ha hecho más esta semana (tareas completadas y compras).
+function weekPointsHtml() {
+  const stats = (DATA.stats || []).filter((st) => st.total > 0)
+  if (!stats.length) return ''
+  const max = Math.max(...stats.map((st) => st.total))
+  return `
+    <div class="week-points" aria-label="Lo que ha hecho cada uno esta semana">
+      <p class="shop-mini-label">Esta semana</p>
+      ${stats.slice(0, 6).map((st, i) => {
+        const m = memberById(st.memberId)
+        return `<div class="point-row">${avatar(m, 26)}<span class="point-name">${esc(m ? m.name : '?')}${i === 0 ? ' 🏆' : ''}</span>
+          <span class="point-bar"><i style="width:${Math.round((st.total / max) * 100)}%"></i></span>
+          <span class="point-num" title="${st.tasks} tareas y ${st.purchases} compras">${st.total}</span></div>`
+      }).join('')}
+    </div>`
+}
 
 function renderTasks() {
   const mineCount = DATA.tasks.filter((t) => !t.isDone && t.assignedTo === DATA.me.id).length
@@ -1197,6 +1547,7 @@ function renderTasks() {
           <button onclick="setTaskFilter('mine')" class="chip-filter ${taskFilter === 'mine' ? 'is-active' : ''}" aria-pressed="${taskFilter === 'mine'}">Mías${mineCount ? ` (${mineCount})` : ''}</button>
         </div>
       </div>
+      ${weekPointsHtml()}
       ${pending.length === 0 ? `<p class="empty">${taskFilter === 'mine' ? 'No tienes tareas asignadas pendientes 👏' : 'No hay tareas pendientes 👏'}</p>` : ''}
       ${groups.map((g) => `
         <p class="section-label ${g.late ? 'is-late' : ''}">${g.label} · ${g.items.length}</p>
@@ -1222,14 +1573,14 @@ function taskRow(t) {
   `
 }
 
-function handleTaskTap(id) {
+async function handleTaskTap(id) {
   const t = DATA.tasks.find((x) => x.id === id)
   if (!t) return
   if (t.isDone) {
     if (DATA.me.role !== 'admin' && t.completedBy !== DATA.me.id) {
       return toast('Solo quien la completó puede reabrirla.', 'error')
     }
-    if (!confirm(`¿Marcar «${t.title}» como pendiente otra vez?`)) return
+    if (!(await askConfirm(`¿Marcar «${t.title}» como pendiente otra vez?`, '', { okLabel: 'Sí, seguir' }))) return
     return undoTask(id)
   }
   if (t.allowNotes) return openCompletionModal(id)
@@ -1299,105 +1650,386 @@ async function undoTask(id) {
 // =========================================================
 // 7. VISTA GASTOS
 // =========================================================
+// Cada gasto dice quién lo pagó; cada participante le debe su parte hasta
+// marcarla como pagada. El servidor compensa las deudas por parejas
+// (DATA.balance) y «Saldar» marca de golpe las partes de esa pareja.
 function euroFor(exp, split) { return exp.splitMode === 'percent' ? (exp.total * split.value) / 100 : split.value }
+const nameOf = (id) => (id === DATA.me.id ? 'tú' : memberById(id)?.name || 'Alguien')
+let showAllDebts = false
+let openExpenses = new Set()
 
 function renderExpenses() {
   const list = DATA.expenses
-  const myPending = DATA.summary.expensesPending || 0
-  const housePending = list.reduce((sum, exp) => sum + exp.splits.filter((sp) => !sp.paid).reduce((a, sp) => a + euroFor(exp, sp), 0), 0)
+  const balance = DATA.balance || []
+  const mine = balance.filter((d) => d.from === DATA.me.id || d.to === DATA.me.id)
+  const others = balance.filter((d) => d.from !== DATA.me.id && d.to !== DATA.me.id)
+  const net = mine.reduce((sum, d) => sum + (d.to === DATA.me.id ? d.amount : -d.amount), 0)
+  const noPayer = list.filter((e) => !e.paidBy && !e.allPaid)
+  const moves = (DATA.activity || []).filter((a) => ['expense_settled', 'expense_paid', 'expense_created', 'expense_cycle'].includes(a.type)).slice(0, 8)
+
+  const debtRow = (d) => {
+    const involved = d.from === DATA.me.id || d.to === DATA.me.id
+    const owesMe = d.to === DATA.me.id
+    const other = d.from === DATA.me.id ? d.to : d.from
+    const label = !involved
+      ? `${esc(nameOf(d.from))} debe a ${esc(nameOf(d.to))}`
+      : owesMe ? `${esc(nameOf(other))} te debe` : `Debes a ${esc(nameOf(other))}`
+    return `
+      <div class="debt-row">
+        ${avatar(memberById(involved ? other : d.from), 38)}
+        <div class="debt-copy"><b>${label}</b><span class="${!involved ? '' : owesMe ? 'amt-plus' : 'amt-minus'}">${money(d.amount)}</span></div>
+        <button type="button" class="btn-settle ${involved && !owesMe ? 'is-pay' : ''}" onclick="openSettle('${d.from}', '${d.to}')">${involved && !owesMe ? 'Ya le pagué' : 'Saldar'}</button>
+      </div>`
+  }
+
   return `
     <section aria-labelledby="expensesTitle">
       <div class="panel-head">
         <h2 class="panel-title" id="expensesTitle">Gastos compartidos</h2>
         <span class="panel-hint">Añade uno con ＋</span>
       </div>
-      ${list.length ? `
-        <div class="money-summary">
-          <div class="${myPending > 0.004 ? 'is-due' : 'is-ok'}"><span>Te toca pagar</span><strong>${money(myPending)}</strong></div>
-          <div><span>Falta en toda la casa</span><strong>${money(housePending)}</strong></div>
-        </div>
-      ` : ''}
-      ${list.length === 0 ? '<div class="panel"><p class="empty">No hay gastos registrados</p></div>' : list.map((exp) => expenseCard(exp)).join('')}
+      <div class="balance-hero">
+        <p>${net > 0.004 ? 'En total te deben' : net < -0.004 ? 'En total debes' : 'Estás en paz con todos'}</p>
+        <p class="balance-big ${net > 0.004 ? 'is-plus' : net < -0.004 ? 'is-minus' : ''}">${money(Math.abs(net))}</p>
+      </div>
+      <div class="debt-list">
+        ${mine.length ? mine.map(debtRow).join('') : '<p class="empty" style="text-align:start;padding:0.9rem 1rem;">No debes nada y nadie te debe nada. 🎉</p>'}
+        ${others.length ? `<button type="button" class="list-link" onclick="showAllDebts = !showAllDebts; renderView()">${showAllDebts ? 'Ocultar' : 'Ver'} las deudas entre los demás (${others.length})</button>` : ''}
+        ${showAllDebts ? others.map(debtRow).join('') : ''}
+      </div>
+      ${noPayer.length ? `<p class="payer-warning">⚠️ ${noPayer.length === 1 ? 'Un gasto no tiene' : `${noPayer.length} gastos no tienen`} «quién pagó» y no cuenta${noPayer.length === 1 ? '' : 'n'} en el balance. Toca «¿Quién pagó?» para elegirlo.</p>` : ''}
+      <p class="section-label">Gastos</p>
+      ${list.length === 0 ? '<p class="empty">No hay gastos registrados</p>' : list.map((exp) => expenseCard(exp)).join('')}
+      ${moves.length ? `
+        <p class="section-label">Movimientos</p>
+        <div class="moves">${moves.map((a) => `<p>💸 <span><strong>${esc(a.memberName)}</strong> ${esc(a.title)} · ${relTime(a.createdAt)}</span></p>`).join('')}</div>` : ''}
     </section>
   `
 }
 
 function expenseCard(exp) {
-  const allPaid = exp.allPaid
+  const isOpen = openExpenses.has(exp.id)
+  const owedSplits = exp.splits.filter((sp) => sp.memberId !== exp.paidBy)
+  const owed = owedSplits.reduce((sum, sp) => sum + euroFor(exp, sp), 0)
+  const back = owedSplits.filter((sp) => sp.paid).reduce((sum, sp) => sum + euroFor(exp, sp), 0)
+  const pct = owed > 0 ? Math.round((back / owed) * 100) : 100
+  const sub = [
+    exp.paidBy ? `Pagó <strong>${esc(nameOf(exp.paidBy))}</strong>` : '',
+    exp.recurring ? `🔄 ${esc(exp.cycleLabel || 'Se repite')}` : 'Una vez',
+    exp.visibility === 'selected' ? '🔒 Privado' : '',
+  ].filter(Boolean).join(' · ')
   return `
-    <article class="expense-card ${allPaid ? 'is-complete' : ''}">
-      <div class="expense-head">
-        <div>
-          <div class="expense-meta">
-            <span class="tag ${exp.recurring ? 'tag--urgent' : 'tag--plain'}">${exp.recurring ? '🔄 Se repite' : 'Una vez'}</span>
-            ${exp.visibility === 'selected' ? '<span class="tag tag--private">🔒 Privado</span>' : ''}
-            ${allPaid ? '<span class="tag tag--repeat">✓ Todo pagado</span>' : ''}
-          </div>
-          <h3 class="expense-title">${esc(exp.title)}</h3>
-          ${exp.recurring && exp.cycleLabel ? `<p class="expense-cycle">${esc(exp.cycleLabel)}</p>` : ''}
-        </div>
-        <div class="expense-right">
-          <p class="expense-total">${money(exp.total)}</p>
+    <article class="expense-card ${exp.allPaid ? 'is-complete' : ''} ${isOpen ? 'is-open' : ''}">
+      <button type="button" class="expense-head-btn" onclick="toggleExpense('${exp.id}')" aria-expanded="${isOpen}">
+        <span class="expense-head-copy">
+          <span class="expense-title">${esc(exp.title)}</span>
+          <span class="expense-sub">${sub}</span>
+        </span>
+        <span class="expense-total">${money(exp.total)}</span>
+      </button>
+      ${exp.paidBy ? `
+        <div class="expense-bar" aria-hidden="true"><i style="width:${pct}%"></i></div>
+        <p class="expense-progress">${pct >= 100 ? '✓ Todo devuelto' : `Devuelto ${money(back)} de ${money(owed)}${isOpen ? '' : ' · toca para ver las partes'}`}</p>
+      ` : `<button type="button" class="chip-filter is-warning" onclick="openPayerPicker('${exp.id}')">¿Quién pagó?</button>`}
+      ${isOpen ? `
+        <div class="expense-shares">
+          ${exp.splits.map((sp) => {
+            const m = memberById(sp.memberId)
+            const isPayer = sp.memberId === exp.paidBy
+            const canPay = sp.memberId === DATA.me.id || DATA.me.role === 'admin' || exp.paidBy === DATA.me.id
+            const state = isPayer ? 'Lo pagó' : sp.paid ? `Devuelto${sp.paidAt ? ' · ' + relTime(sp.paidAt) : ''}` : exp.paidBy ? `Debe a ${esc(nameOf(exp.paidBy))}` : 'Pendiente'
+            return `
+              <div class="split-row ${sp.paid ? 'is-paid' : ''}">
+                <div class="split-person">
+                  ${avatar(m, 30)}
+                  <div>
+                    <p class="split-name">${esc(m ? m.name : '?')}${sp.memberId === DATA.me.id ? ' <span class="tag tag--plain">tú</span>' : ''}${exp.splitMode === 'percent' ? ` <span class="meta-text">(${sp.value}%)</span>` : ''}</p>
+                    <p class="split-amount">${money(euroFor(exp, sp))} · ${state}</p>
+                  </div>
+                </div>
+                ${isPayer ? '<span class="tag tag--repeat">Pagó</span>' : canPay
+                  ? `<button onclick="toggleExpensePaid('${exp.id}', '${sp.memberId}', ${!sp.paid})" class="paid-btn ${sp.paid ? 'is-paid' : ''}">${sp.paid ? '✓ Pagado' : 'Marcar pagado'}</button>`
+                  : `<span class="meta-text">${sp.paid ? '✓ Pagado' : 'Pendiente'}</span>`}
+              </div>`
+          }).join('')}
           ${exp.canManage ? `
-            <div class="expense-actions">
+            <div class="expense-tools">
               <button onclick="openExpenseModal('${exp.id}')" class="mini-btn">✎ Editar</button>
-              <button onclick="removeExpense('${exp.id}')" class="mini-btn is-danger" aria-label="Eliminar ${esc(exp.title)}">✕</button>
-            </div>
-          ` : ''}
-        </div>
-      </div>
-
-      ${allPaid ? '<details class="paid-details"><summary>Ver quién pagó</summary>' : ''}
-      ${exp.splits.map((sp) => {
-        const m = memberById(sp.memberId)
-        const euros = euroFor(exp, sp)
-        const canPay = sp.memberId === DATA.me.id || DATA.me.role === 'admin'
-        return `
-          <div class="split-row ${sp.paid ? 'is-paid' : ''}">
-            <div class="split-person">
-              ${avatar(m, 30)}
-              <div>
-                <p class="split-name">${esc(m ? m.name : '?')} ${sp.memberId === DATA.me.id ? '<span class="tag tag--plain">tú</span>' : ''} ${exp.splitMode === 'percent' ? `<span class="meta-text">(${sp.value}%)</span>` : ''}</p>
-                <p class="split-amount">${money(euros)}${sp.paid && sp.paidAt ? ` · ${relTime(sp.paidAt)}` : ''}</p>
-              </div>
-            </div>
-            ${canPay ? `
-              <button onclick="toggleExpensePaid('${exp.id}', '${sp.memberId}', ${!sp.paid})" class="paid-btn ${sp.paid ? 'is-paid' : ''}">${sp.paid ? '✓ Pagado' : 'Marcar pagado'}</button>
-            ` : `<span class="meta-text">${sp.paid ? '✓ Pagado' : 'Pendiente'}</span>`}
-          </div>
-        `
-      }).join('')}
-      ${allPaid ? '</details>' : ''}
-
-      ${exp.recurring && exp.canManage ? `
-        <div class="cycle-bar">
-          <span>¿Llegó el recibo del nuevo periodo?</span>
-          <button onclick="renewExpenseCycle('${exp.id}')" class="cycle-btn">↻ Nuevo ciclo / mes</button>
-        </div>
-      ` : ''}
+              ${exp.recurring ? `<button onclick="renewExpenseCycle('${exp.id}')" class="cycle-btn">↻ Nuevo periodo</button>` : ''}
+            </div>` : ''}
+        </div>` : ''}
     </article>
   `
+}
+
+function toggleExpense(id) {
+  if (openExpenses.has(id)) openExpenses.delete(id)
+  else openExpenses.add(id)
+  renderView()
+}
+
+// Partes pendientes entre dos personas, calculadas con lo que se ve.
+function pairItems(x, y) {
+  const items = []
+  for (const exp of DATA.expenses) {
+    if (!exp.paidBy) continue
+    for (const sp of exp.splits) {
+      if (sp.paid || sp.memberId === exp.paidBy) continue
+      if ((sp.memberId === x && exp.paidBy === y) || (sp.memberId === y && exp.paidBy === x)) items.push({ exp, sp })
+    }
+  }
+  return items
+}
+
+function openSettle(from, to) {
+  const items = pairItems(from, to)
+  const total = items.reduce((sum, it) => sum + (it.sp.memberId === from ? euroFor(it.exp, it.sp) : -euroFor(it.exp, it.sp)), 0)
+  const meFrom = from === DATA.me.id
+  const meTo = to === DATA.me.id
+  $('#modalBody').innerHTML = `
+    <p class="hint" style="margin:0 0 0.7rem;">${meFrom ? 'Cuando le des el dinero, márcalo aquí.' : `Marca que ${esc(nameOf(from))} ya ${meTo ? 'te' : 'le'} ha pagado.`} Se marcarán como pagadas estas partes:</p>
+    <div class="breakdown">
+      ${items.map((it) => `<div class="${it.sp.memberId === from ? '' : 'is-minus'}"><span>${esc(it.exp.title)} · parte de ${esc(nameOf(it.sp.memberId))}</span><span>${it.sp.memberId === from ? '' : '− '}${money(euroFor(it.exp, it.sp))}</span></div>`).join('')}
+      <div class="is-total"><span>${meFrom ? 'Pagas' : `${esc(memberById(from)?.name || '')} paga`}</span><span>${money(total)}</span></div>
+    </div>
+    <div class="sheet-actions">
+      <button type="button" class="btn-dark" onclick="confirmSettle('${from}', '${to}')">${meFrom ? 'Ya le he pagado' : 'Marcar como saldado'}</button>
+    </div>
+  `
+  openModal(meFrom ? `Pagar a ${memberById(to)?.name || ''}` : meTo ? `Saldar con ${memberById(from)?.name || ''}` : `${memberById(from)?.name || ''} → ${memberById(to)?.name || ''}`)
+}
+
+async function confirmSettle(from, to) {
+  try {
+    const result = await api('/balance/settle', { method: 'POST', body: { from, to } })
+    closeModal()
+    await loadData()
+    toast(`Cuentas saldadas (${money(result.amount)})`, 'ok', {
+      label: 'Deshacer',
+      run: async () => {
+        try { await api('/balance/unsettle', { method: 'POST', body: { items: result.items } }); await loadData() } catch (e) { toast(e.message, 'error') }
+      },
+    })
+  } catch (e) { toast(e.message, 'error') }
 }
 
 async function toggleExpensePaid(expId, memberId, paid) {
   try { await api('/expenses/' + expId + '/paid', { method: 'POST', body: { memberId, paid } }); await loadData() } catch (err) { toast(err.message, 'error') }
 }
-async function renewExpenseCycle(expId) {
+
+// Elegir quién pagó un gasto antiguo que no lo tiene.
+function openPayerPicker(expId) {
   const exp = DATA.expenses.find((x) => x.id === expId)
-  const label = prompt(
-    `Se pondrán todas las partes de «${exp ? exp.title : 'este gasto'}» como pendientes. Lo pagado queda guardado en Actividad.\n\nNombre del nuevo periodo (opcional):`,
-    exp && exp.cycleLabel ? exp.cycleLabel : '',
-  )
-  if (label === null) return
+  if (!exp) return
+  $('#modalBody').innerHTML = `
+    <p class="hint" style="margin:0 0 0.7rem;">Elige quién adelantó el dinero de «${esc(exp.title)}». Su parte contará como pagada y el resto le deberá la suya.</p>
+    <div class="people-picker">${DATA.members.map((m) => `<button type="button" class="person-chip" onclick="setExpensePayer('${exp.id}', '${m.id}')">${avatar(m, 30)}${m.id === DATA.me.id ? 'Yo' : esc(m.name)}</button>`).join('')}</div>
+  `
+  openModal('¿Quién pagó?')
+}
+function expenseBody(exp, extra = {}) {
+  return {
+    title: exp.title, total: exp.total, recurring: exp.recurring, cycleLabel: exp.cycleLabel, splitMode: exp.splitMode,
+    visibility: exp.visibility, paidBy: exp.paidBy || '', splits: exp.splits.map((s) => ({ memberId: s.memberId, value: s.value })), ...extra,
+  }
+}
+async function setExpensePayer(expId, memberId) {
+  const exp = DATA.expenses.find((x) => x.id === expId)
   try {
-    await api('/expenses/' + expId + '/cycle', { method: 'POST', body: { cycleLabel: label.trim() } })
+    await api('/expenses/' + expId, { method: 'PATCH', body: expenseBody(exp, { paidBy: memberId }) })
+    closeModal()
+    await loadData()
+    toast('Guardado. Ya cuenta en el balance.', 'ok')
+  } catch (e) { toast(e.message, 'error') }
+}
+
+// Nuevo periodo de un gasto que se repite: nombre del periodo y quién paga.
+let cycleDraft = null
+function renewExpenseCycle(expId) {
+  const exp = DATA.expenses.find((x) => x.id === expId)
+  if (!exp) return
+  cycleDraft = { id: expId, payer: exp.paidBy || DATA.me.id }
+  renderCycleSheet(exp)
+  openModal('Nuevo periodo')
+}
+function renderCycleSheet(exp) {
+  $('#modalBody').innerHTML = `
+    <p class="hint" style="margin:0 0 0.7rem;">Todas las partes de «${esc(exp.title)}» volverán a quedar pendientes. Lo pagado queda guardado en Actividad.</p>
+    <label class="field"><span>Nombre del periodo</span><input id="cycleLabel" type="text" maxlength="60" value="${esc(exp.cycleLabel || '')}" placeholder="Ej. Enero" /></label>
+    <p class="field-label">¿Quién paga este periodo?</p>
+    <div class="people-picker">${DATA.members.map((m) => `<button type="button" class="person-chip ${cycleDraft.payer === m.id ? 'is-active' : ''}" aria-pressed="${cycleDraft.payer === m.id}" onclick="cycleDraft.payer='${m.id}'; renderCycleSheet(DATA.expenses.find((x) => x.id === cycleDraft.id))">${avatar(m, 30)}${m.id === DATA.me.id ? 'Yo' : esc(m.name)}</button>`).join('')}</div>
+    <div class="sheet-actions"><button type="button" class="btn-dark" onclick="submitCycle()">Empezar periodo nuevo</button></div>
+  `
+}
+async function submitCycle() {
+  const label = ($('#cycleLabel')?.value || '').trim()
+  try {
+    await api('/expenses/' + cycleDraft.id + '/cycle', { method: 'POST', body: { cycleLabel: label, paidBy: cycleDraft.payer } })
+    closeModal()
     await loadData()
     toast('Nuevo periodo iniciado.', 'ok')
   } catch (err) { toast(err.message, 'error') }
 }
+
 async function removeExpense(expId) {
-  if (!confirm('¿Eliminar este gasto?')) return
-  try { await api('/expenses/' + expId, { method: 'DELETE' }); await loadData() } catch (err) { toast(err.message, 'error') }
+  const exp = DATA.expenses.find((x) => x.id === expId)
+  if (!(await askConfirm(`¿Eliminar «${exp ? exp.title : 'este gasto'}»?`, 'Se quitará de la lista y del balance.', { okLabel: 'Eliminar', danger: true }))) return
+  try { await api('/expenses/' + expId, { method: 'DELETE' }); closeModal(); await loadData() } catch (err) { toast(err.message, 'error') }
+}
+
+// =========================================================
+// 7b. AGENDA FAMILIAR
+// =========================================================
+// Citas, cumpleaños, cole… Los que se repiten (cada semana, mes o año) se
+// calculan al vuelo con occursOn, igual que en el servidor (server/calendar.js).
+const pad2 = (n) => String(n).padStart(2, '0')
+const keyOf = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+const dateOf = (key) => { const [y, m, d] = key.split('-').map(Number); return new Date(y, m - 1, d, 12) }
+const plusDays = (key, n) => { const d = dateOf(key); d.setDate(d.getDate() + n); return keyOf(d) }
+const REPEAT_LABEL = { none: 'No se repite', weekly: 'Cada semana', monthly: 'Cada mes', yearly: 'Cada año (cumpleaños…)' }
+
+function occursOn(event, day) {
+  if (!event.repeat || event.repeat === 'none') return event.date === day
+  if (day < event.date) return false
+  const a = dateOf(event.date)
+  const b = dateOf(day)
+  if (event.repeat === 'weekly') return a.getDay() === b.getDay()
+  if (event.repeat === 'monthly') return b.getDate() === Math.min(a.getDate(), new Date(b.getFullYear(), b.getMonth() + 1, 0).getDate())
+  if (event.repeat === 'yearly') {
+    if (a.getMonth() === 1 && a.getDate() === 29 && b.getMonth() === 1) return b.getDate() === new Date(b.getFullYear(), 2, 0).getDate()
+    return a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
+  }
+  return false
+}
+function eventsOn(day) {
+  return (DATA.events || []).filter((e) => occursOn(e, day)).sort((x, y) => (x.time || '99').localeCompare(y.time || '99'))
+}
+function eventFor(e) {
+  return e.memberIds && e.memberIds.length ? e.memberIds.map((id) => memberById(id)?.name).filter(Boolean).join(', ') : 'Toda la casa'
+}
+
+let agendaDay = null
+function agendaGo(days) { agendaDay = plusDays(agendaDay || DATA.today, days); renderView() }
+function agendaPick(day) { agendaDay = day; renderView() }
+
+function eventRow(e) {
+  const icon = e.repeat === 'yearly' ? '🎂' : e.repeat === 'none' ? '📅' : '🔁'
+  return `
+    <button type="button" class="event-row" onclick="openEventModal('${e.id}')">
+      <span class="event-time">${e.time ? esc(e.time) : 'Todo el día'}</span>
+      <span class="event-copy"><span class="event-title">${icon} ${esc(e.title)}</span><span class="event-meta">${esc(eventFor(e))}${e.repeat !== 'none' ? ` · ${esc(REPEAT_LABEL[e.repeat])}` : ''}</span></span>
+    </button>`
+}
+
+function renderAgenda() {
+  const selected = agendaDay || DATA.today
+  // Semana de lunes a domingo que contiene el día elegido.
+  const sel = dateOf(selected)
+  const monday = plusDays(selected, -((sel.getDay() + 6) % 7))
+  const week = Array.from({ length: 7 }, (_, i) => plusDays(monday, i))
+  const monthName = sel.toLocaleDateString('es-ES', { month: 'long', year: 'numeric' })
+  const upcoming = []
+  for (let i = 1; i <= 30 && upcoming.length < 25; i++) {
+    const day = plusDays(selected, i)
+    const list = eventsOn(day)
+    if (list.length) upcoming.push({ day, list })
+  }
+  const todays = eventsOn(selected)
+  const dayTitle = (day) => day === DATA.today ? 'Hoy' : day === plusDays(DATA.today, 1) ? 'Mañana' : dateOf(day).toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' })
+  return `
+    <section class="panel agenda" aria-labelledby="agendaTitle">
+      <div class="panel-head">
+        <h2 class="panel-title" id="agendaTitle">Agenda · <span class="agenda-month">${esc(monthName)}</span></h2>
+        <div class="agenda-nav">
+          <button type="button" onclick="agendaGo(-7)" aria-label="Semana anterior">‹</button>
+          <button type="button" onclick="agendaPick(DATA.today)" class="agenda-today">Hoy</button>
+          <button type="button" onclick="agendaGo(7)" aria-label="Semana siguiente">›</button>
+        </div>
+      </div>
+      <div class="week-strip" role="group" aria-label="Días de la semana">
+        ${week.map((day) => {
+          const d = dateOf(day)
+          const has = eventsOn(day).length
+          return `<button type="button" class="week-day ${day === selected ? 'is-selected' : ''} ${day === DATA.today ? 'is-today' : ''}" onclick="agendaPick('${day}')" aria-pressed="${day === selected}" aria-label="${esc(dayTitle(day))}${has ? `, ${has} evento${has > 1 ? 's' : ''}` : ''}">
+            <span>${d.toLocaleDateString('es-ES', { weekday: 'narrow' })}</span><b>${d.getDate()}</b><i ${has ? '' : 'hidden'}></i>
+          </button>`
+        }).join('')}
+      </div>
+      <p class="section-label">${esc(dayTitle(selected))}</p>
+      ${todays.length ? todays.map(eventRow).join('') : `<p class="empty" style="text-align:start;padding:0.8rem 1rem;">Nada apuntado. <button type="button" class="link-btn" onclick="openEventModal(null, '${selected}')">Añadir algo</button></p>`}
+      ${upcoming.length
+        ? upcoming.map((g) => `<p class="section-label">${esc(dayTitle(g.day))}</p>${g.list.map(eventRow).join('')}`).join('')
+        : '<p class="hint" style="padding:0.8rem 1rem;">Nada más en los próximos 30 días.</p>'}
+    </section>
+  `
+}
+
+let eventDraft = null
+function openEventModal(id, day) {
+  const e = id ? (DATA.events || []).find((x) => x.id === id) : null
+  eventDraft = e
+    ? { id: e.id, title: e.title, date: e.date, time: e.time, repeat: e.repeat, memberIds: [...e.memberIds], notes: e.notes, canManage: e.canManage }
+    : { title: '', date: day || agendaDay || DATA.today, time: '', repeat: 'none', memberIds: [], notes: '', canManage: true }
+  renderEventModal()
+  openModal(e ? (e.canManage ? 'Editar evento' : 'Evento') : 'Nuevo en la agenda')
+}
+function eventDraftFromForm() {
+  if (!eventDraft || !document.getElementById('evTitle')) return
+  eventDraft.title = $('#evTitle').value
+  eventDraft.date = $('#evDate').value
+  eventDraft.time = $('#evTime').value
+  eventDraft.repeat = $('#evRepeat').value
+  eventDraft.notes = $('#evNotes').value
+}
+function toggleEventMember(id) {
+  eventDraftFromForm()
+  eventDraft.memberIds = eventDraft.memberIds.includes(id) ? eventDraft.memberIds.filter((x) => x !== id) : [...eventDraft.memberIds, id]
+  renderEventModal()
+}
+function renderEventModal() {
+  const d = eventDraft
+  const ro = !d.canManage ? 'disabled' : ''
+  $('#modalBody').innerHTML = `
+    <label class="field"><span>¿Qué es?</span><input id="evTitle" type="text" maxlength="120" value="${esc(d.title)}" placeholder="Ej. Dentista de Sofía, Cumpleaños de la abuela" ${ro} /></label>
+    <div class="field-row">
+      <label class="field"><span>Día</span><input id="evDate" type="date" value="${esc(d.date)}" ${ro} /></label>
+      <label class="field"><span>Hora (opcional)</span><input id="evTime" type="time" value="${esc(d.time)}" ${ro} /></label>
+    </div>
+    <label class="field"><span>¿Se repite?</span>
+      <select id="evRepeat" ${ro}>${Object.entries(REPEAT_LABEL).map(([k, v]) => `<option value="${k}" ${d.repeat === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+    </label>
+    <p class="field-label">¿Para quién? <span class="meta-text">(sin elegir a nadie, es para toda la casa)</span></p>
+    <div class="people-picker">
+      ${DATA.members.map((m) => `<button type="button" class="person-chip ${d.memberIds.includes(m.id) ? 'is-active' : ''}" aria-pressed="${d.memberIds.includes(m.id)}" onclick="toggleEventMember('${m.id}')" ${ro}>${avatar(m, 28)}${m.id === DATA.me.id ? 'Yo' : esc(m.name)}</button>`).join('')}
+    </div>
+    <label class="field" style="margin-top:0.8rem;"><span>Notas (opcional)</span><textarea id="evNotes" rows="2" maxlength="400" placeholder="Dirección, qué llevar…" ${ro}>${esc(d.notes)}</textarea></label>
+    <p class="hint" style="margin:0;">Ese día aparecerá en el recordatorio de la mañana de quien sea.</p>
+    ${d.canManage ? `
+      <div class="sheet-actions">
+        <button type="button" class="btn-dark" onclick="submitEvent()">${d.id ? 'Guardar cambios' : 'Añadir a la agenda'}</button>
+        ${d.id ? `<button type="button" class="btn-ghost" style="color:var(--rose);" onclick="removeEvent('${d.id}')">Quitar de la agenda</button>` : ''}
+      </div>` : '<p class="hint">Solo quien lo creó o un administrador puede cambiarlo.</p>'}
+  `
+}
+async function submitEvent() {
+  eventDraftFromForm()
+  const d = eventDraft
+  if (!d.title.trim()) return toast('Escribe qué es.', 'error')
+  if (!d.date) return toast('Elige el día.', 'error')
+  const body = { title: d.title.trim(), date: d.date, time: d.time, repeat: d.repeat, memberIds: d.memberIds, notes: d.notes }
+  try {
+    if (d.id) await api('/events/' + d.id, { method: 'PATCH', body })
+    else await api('/events', { method: 'POST', body })
+    agendaDay = d.date
+    closeModal()
+    await loadData()
+    toast(d.id ? 'Evento actualizado.' : 'Añadido a la agenda.', 'ok')
+  } catch (e) { toast(e.message, 'error') }
+}
+async function removeEvent(id) {
+  const e = (DATA.events || []).find((x) => x.id === id)
+  if (!(await askConfirm(`¿Quitar «${e ? e.title : 'este evento'}» de la agenda?`, e && e.repeat !== 'none' ? 'Se quitarán también las próximas repeticiones.' : '', { okLabel: 'Quitar', danger: true }))) return
+  try { await api('/events/' + id, { method: 'DELETE' }); closeModal(); await loadData() } catch (err) { toast(err.message, 'error') }
 }
 
 // =========================================================
@@ -1472,8 +2104,9 @@ function closeModal() {
 }
 
 function openCreateModal(forcedType) {
-  const type = forcedType || (currentTab === 'gastos' ? 'expense' : 'task')
+  const type = forcedType || (currentTab === 'gastos' ? 'expense' : currentTab === 'agenda' ? 'event' : 'task')
   if (type === 'expense') return openExpenseModal()
+  if (type === 'event') return openEventModal()
   return openTaskModal()
 }
 
@@ -1494,10 +2127,20 @@ function taskDraftFromForm() {
   if ($('#taskDue')) draft.dueDate = $('#taskDue').value
   if ($('#taskWeekday')) draft.weekday = Number($('#taskWeekday').value)
   if ($('#taskInterval')) draft.intervalDays = Number($('#taskInterval').value) || 1
-  if ($('#taskAssigned')) draft.assignedTo = $('#taskAssigned').value
+  if ($('#taskAssigned')) {
+    const value = $('#taskAssigned').value
+    draft.rotationOn = value === '__rot'
+    if (!draft.rotationOn) draft.assignedTo = value
+  }
   if ($('#taskAllowNotes')) draft.allowNotes = $('#taskAllowNotes').checked
   if ($('#taskMultiPerDay')) draft.multiPerDay = $('#taskMultiPerDay').checked
   draft.noteOptions = [...noteOptionsDraft]
+}
+
+function toggleRotation(id) {
+  taskDraftFromForm()
+  draft.rotation = draft.rotation.includes(id) ? draft.rotation.filter((x) => x !== id) : [...draft.rotation, id]
+  renderTaskModal()
 }
 
 function addNoteOption() {
@@ -1528,11 +2171,12 @@ function openTaskModal(taskId) {
         allowNotes: Boolean(t.allowNotes), multiPerDay: Boolean(t.multiPerDay),
         noteOptions: Array.isArray(t.noteOptions) ? [...t.noteOptions] : [],
         memberIds: t.allowedMemberIds || [],
+        rotation: Array.isArray(t.rotation) ? [...t.rotation] : [], rotationOn: Array.isArray(t.rotation) && t.rotation.length > 1,
       }
     : {
         title: '', notes: '', category: CAT_LABEL.casa ? 'casa' : 'otros', visibility: 'all', recurrence: 'none',
         intervalDays: 1, weekday: -1, dueDate: DATA.today, assignedTo: '', memberIds: [],
-        allowNotes: false, multiPerDay: false, noteOptions: [],
+        allowNotes: false, multiPerDay: false, noteOptions: [], rotation: [], rotationOn: false,
       }
   noteOptionsDraft = [...draft.noteOptions]
   draft.moreOpen = draft.allowNotes || draft.multiPerDay || draft.visibility === 'selected' || Boolean(draft.notes)
@@ -1578,11 +2222,20 @@ function renderTaskModal() {
       </div>
       <label class="field">
         <span>¿Quién la hace?</span>
-        <select id="taskAssigned">
-          <option value="">👨‍👩‍👦 Toda la casa (sin asignar)</option>
-          ${DATA.members.map((m) => `<option value="${m.id}" ${d.assignedTo === m.id ? 'selected' : ''}>${esc(m.name)}${m.id === DATA.me.id ? ' (tú)' : ''}</option>`).join('')}
+        <select id="taskAssigned" onchange="taskDraftFromForm(); renderTaskModal()">
+          <option value="" ${!d.rotationOn && !d.assignedTo ? 'selected' : ''}>👨‍👩‍👦 Toda la casa (sin asignar)</option>
+          ${DATA.members.map((m) => `<option value="${m.id}" ${!d.rotationOn && d.assignedTo === m.id ? 'selected' : ''}>${esc(m.name)}${m.id === DATA.me.id ? ' (tú)' : ''}</option>`).join('')}
+          <option value="__rot" ${d.rotationOn ? 'selected' : ''}>🔁 Por turnos (se la van pasando)</option>
         </select>
       </label>
+      ${d.rotationOn ? `
+        <p class="hint" style="margin:-0.3rem 0 0.5rem;">Toca a las personas en el orden en que les toca. Al completarla, pasa a la siguiente.</p>
+        <div class="people-picker">
+          ${DATA.members.map((m) => {
+            const pos = d.rotation.indexOf(m.id)
+            return `<button type="button" class="person-chip ${pos >= 0 ? 'is-active' : ''}" aria-pressed="${pos >= 0}" onclick="toggleRotation('${m.id}')">${pos >= 0 ? `<b class="turn-num">${pos + 1}</b>` : ''}${avatar(m, 28)}${esc(m.name)}</button>`
+          }).join('')}
+        </div>` : ''}
       <details class="more-options" ${d.moreOpen ? 'open' : ''} ontoggle="draft.moreOpen = this.open">
       <summary>Más opciones <small>categoría, notas, privacidad…</small></summary>
       <label class="field">
@@ -1635,7 +2288,7 @@ function renderTaskModal() {
 
 async function removeTask(id) {
   const t = DATA.tasks.find((x) => x.id === id)
-  if (!confirm(`¿Eliminar «${t ? t.title : 'esta tarea'}»?`)) return
+  if (!(await askConfirm(`¿Eliminar «${t ? t.title : 'esta tarea'}»?`, '', { okLabel: 'Sí, seguir' }))) return
   try {
     await api('/tasks/' + id, { method: 'DELETE' })
     closeModal()
@@ -1679,6 +2332,7 @@ async function submitTask() {
   const visibility = draft.visibility
   const memberIds = visibility === 'selected' ? draft.memberIds : []
   if (visibility === 'selected' && !memberIds.length) return toast('Elige al menos una persona.', 'error')
+  if (draft.rotationOn && draft.rotation.length < 2) return toast('Para hacerla por turnos elige al menos dos personas.', 'error')
   const editing = Boolean(draft.id)
   const body = {
     title,
@@ -1689,7 +2343,8 @@ async function submitTask() {
     dueDate: draft.dueDate || DATA.today,
     weekday: draft.weekday,
     intervalDays: draft.intervalDays,
-    assignedTo: draft.assignedTo || null,
+    assignedTo: draft.rotationOn ? (draft.rotation.includes(draft.assignedTo) ? draft.assignedTo : draft.rotation[0] || null) : draft.assignedTo || null,
+    rotation: draft.rotationOn ? draft.rotation : [],
     allowNotes: Boolean(draft.allowNotes),
     multiPerDay: Boolean(draft.multiPerDay),
     noteOptions: draft.allowNotes ? noteOptionsDraft : [],
@@ -1706,128 +2361,184 @@ async function submitTask() {
 function openEditTask(id) { openTaskModal(id) }
 
 // ---- Gasto ----
+// Tres pasos: cuánto, quién pagó y entre quiénes (a partes iguales).
+// «Ajustar partes» abre el reparto por porcentaje o importe.
 function openExpenseModal(expId) {
   const exp = expId ? DATA.expenses.find((x) => x.id === expId) : null
   if (exp) {
-    draft = { id: exp.id, title: exp.title, total: exp.total, recurring: exp.recurring, cycleLabel: exp.cycleLabel || '', splitMode: exp.splitMode, visibility: exp.visibility, splits: exp.splits.map((s) => ({ memberId: s.memberId, value: s.value })) }
+    draft = {
+      id: exp.id, title: exp.title, total: exp.total, recurring: exp.recurring, cycleLabel: exp.cycleLabel || '',
+      splitMode: exp.splitMode, visibility: exp.visibility, paidBy: exp.paidBy || '', canManage: exp.canManage,
+      splits: exp.splits.map((s) => ({ memberId: s.memberId, value: s.value })),
+    }
+    const equal = makeEqualSplits(draft.splits.map((s) => s.memberId), draft.splitMode, draft.total)
+    draft.custom = draft.splits.some((s, i) => Math.abs(s.value - equal[i].value) > 0.02)
   } else {
     const ids = DATA.members.map((m) => m.id)
-    draft = { title: '', total: 100, recurring: true, cycleLabel: '', splitMode: 'percent', visibility: 'all', splits: makeEqualSplits(ids, 'percent', 100) }
+    draft = { title: '', total: '', recurring: false, cycleLabel: '', splitMode: 'percent', visibility: 'all', paidBy: DATA.me.id, custom: false, splits: makeEqualSplits(ids, 'percent', 100) }
   }
   renderExpenseModal()
-  openModal(exp ? 'Editar Gasto' : 'Nuevo Gasto Compartido')
+  openModal(exp ? 'Editar gasto' : 'Nuevo gasto')
 }
 
 function makeEqualSplits(ids, mode, total) {
   const n = ids.length
   if (!n) return []
-  const target = mode === 'percent' ? 100 : total
+  const target = mode === 'percent' ? 100 : Number(total) || 0
   const base = Math.floor((target / n) * 100) / 100
   const rem = Math.round((target - base * n) * 100) / 100
   return ids.map((id, i) => ({ memberId: id, value: Number((base + (i === 0 ? rem : 0)).toFixed(2)) }))
 }
 
+function joinNames(list) { return list.length > 1 ? `${list.slice(0, -1).join(', ')} y ${list[list.length - 1]}` : list[0] || '' }
+
+// «Lucía y Marco te deberán su parte.» / «Tú y Marco le deberéis su parte a Lucía.»
+function debtorsSentence(d) {
+  const debtors = d.splits.map((s) => s.memberId).filter((id) => id !== d.paidBy)
+  if (!d.paidBy) return 'Elige quién lo pagó para que cuente en el balance.'
+  if (!debtors.length) return 'Nadie más tiene que devolver nada.'
+  const names = joinNames(debtors.map((id) => (id === DATA.me.id ? 'tú' : memberById(id)?.name || '?')))
+  const cap = names.charAt(0).toUpperCase() + names.slice(1)
+  const plural = debtors.length > 1
+  if (d.paidBy === DATA.me.id) return `${esc(cap)} te deberá${plural ? 'n' : ''} su parte.`
+  const withMe = debtors.includes(DATA.me.id)
+  const verb = withMe ? (plural ? 'le deberéis' : 'le deberás') : plural ? 'le deberán' : 'le deberá'
+  return `${esc(cap)} ${verb} ${withMe && !plural ? 'tu' : 'su'} parte a <strong>${esc(memberById(d.paidBy)?.name || '')}</strong>.`
+}
+
 function renderExpenseModal() {
   const d = draft
+  const total = Number(d.total) || 0
   const sum = d.splits.reduce((a, s) => a + (Number(s.value) || 0), 0)
-  const valid = d.splitMode === 'percent' ? Math.abs(sum - 100) < 0.02 : Math.abs(sum - d.total) < 0.02
+  const valid = d.splitMode === 'percent' ? Math.abs(sum - 100) < 0.02 : Math.abs(sum - total) < 0.02
   const isAdmin = DATA.me.role === 'admin'
+  const people = [...DATA.members, ...(DATA.formerMembers || []).filter((m) => d.splits.some((s) => s.memberId === m.id) || d.paidBy === m.id)]
+  const each = d.splits.length ? total / d.splits.length : 0
   $('#modalBody').innerHTML = `
     <div class="space-y-3.5">
       <label class="field">
-        <span>Concepto</span>
-        <input id="expTitle" type="text" value="${esc(d.title)}" placeholder="Ej. Alquiler, Luz, Agua…" />
+        <span>¿Qué es?</span>
+        <input id="expTitle" type="text" value="${esc(d.title)}" placeholder="Ej. Luz, Alquiler, Butano…" />
       </label>
       <div class="field-row">
         <label class="field">
-          <span>Importe Total (€)</span>
-          <input id="expTotal" type="number" inputmode="decimal" step="0.01" min="0" value="${d.total}" onchange="expenseTotalChanged()" />
+          <span>Cuánto (€)</span>
+          <input id="expTotal" type="number" inputmode="decimal" step="0.01" min="0" value="${esc(d.total)}" placeholder="0,00" onchange="expenseTotalChanged()" />
         </label>
         <label class="field">
-          <span>Frecuencia</span>
-          <select id="expRec"><option value="true" ${d.recurring ? 'selected' : ''}>🔄 Se repite (cada mes, bimestre…)</option><option value="false" ${!d.recurring ? 'selected' : ''}>Una vez</option></select>
+          <span>¿Se repite?</span>
+          <select id="expRec"><option value="false" ${!d.recurring ? 'selected' : ''}>Una vez</option><option value="true" ${d.recurring ? 'selected' : ''}>🔄 Cada mes, bimestre…</option></select>
         </label>
       </div>
-      <div>
-        <div class="panel-head" style="margin-bottom:0.35rem;">
-          <span style="color:var(--muted);font-size:0.68rem;font-weight:800;">Dividir por:</span>
-          <button type="button" onclick="expenseEqual()" class="link-btn">⚖️ Repartir equitativo</button>
-        </div>
-        <div class="seg-control">
+
+      <p class="field-label">¿Quién lo pagó?</p>
+      <div class="people-picker">
+        ${people.map((m) => `<button type="button" class="person-chip ${d.paidBy === m.id ? 'is-active' : ''}" aria-pressed="${d.paidBy === m.id}" onclick="expensePayer('${m.id}')">${avatar(m, 30)}${m.id === DATA.me.id ? 'Yo' : esc(m.name)}</button>`).join('')}
+      </div>
+
+      <p class="field-label">¿Entre quiénes se reparte?</p>
+      <div class="people-picker">
+        ${people.map((m) => { const on = d.splits.some((s) => s.memberId === m.id); return `<button type="button" class="person-chip ${on ? 'is-active' : ''}" aria-pressed="${on}" onclick="expenseToggleMember('${m.id}')">${avatar(m, 30)}${m.id === DATA.me.id ? 'Yo' : esc(m.name)}</button>` }).join('')}
+      </div>
+
+      ${d.custom ? `
+        <div class="seg-control" style="margin-top:0.4rem;">
           <button type="button" onclick="expenseMode('percent')" class="seg-btn ${d.splitMode === 'percent' ? 'is-active' : ''}">Porcentaje (%)</button>
-          <button type="button" onclick="expenseMode('amount')" class="seg-btn ${d.splitMode === 'amount' ? 'is-active' : ''}">Cantidad fija (€)</button>
+          <button type="button" onclick="expenseMode('amount')" class="seg-btn ${d.splitMode === 'amount' ? 'is-active' : ''}">Importe (€)</button>
         </div>
-      </div>
-      <div>
-        <p class="field" style="margin-bottom:0.4rem;"><span>¿Quiénes participan?</span></p>
-        ${[...DATA.members, ...(DATA.formerMembers || []).filter((m) => d.splits.some((s) => s.memberId === m.id))].map((m) => {
-          const sp = d.splits.find((s) => s.memberId === m.id)
-          const on = !!sp
-          const euros = on ? (d.splitMode === 'percent' ? (d.total * sp.value) / 100 : sp.value) : 0
+        ${d.splits.map((sp) => {
+          const m = memberById(sp.memberId)
+          const euros = d.splitMode === 'percent' ? (total * sp.value) / 100 : sp.value
           return `
-            <div class="split-editor-row ${on ? 'is-included' : ''}">
-              <label class="split-editor-left">
-                <input type="checkbox" ${on ? 'checked' : ''} onchange="expenseToggleMember('${m.id}')" />
-                ${avatar(m, 30)}
-                <div><p class="split-name">${esc(m.name)}</p>${on ? `<p class="split-amount">${money(euros)}</p>` : '<p class="meta-text">No participa</p>'}</div>
-              </label>
-              ${on ? `<div class="split-editor-right"><input type="number" step="0.01" min="0" value="${sp.value}" onchange="expenseSetValue('${m.id}', this.value)" /><span class="meta-text">${d.splitMode === 'percent' ? '%' : '€'}</span></div>` : ''}
-            </div>
-          `
+            <div class="split-editor-row is-included">
+              <div class="split-editor-left">${avatar(m, 30)}<div><p class="split-name">${esc(m ? m.name : '?')}</p><p class="split-amount">${money(euros)}</p></div></div>
+              <div class="split-editor-right"><input type="number" step="0.01" min="0" value="${sp.value}" onchange="expenseSetValue('${sp.memberId}', this.value)" aria-label="Parte de ${esc(m ? m.name : '')}" /><span class="meta-text">${d.splitMode === 'percent' ? '%' : '€'}</span></div>
+            </div>`
         }).join('')}
-      </div>
-      <div class="sum-banner ${valid ? 'is-ok' : 'is-bad'}">
-        <span>Total asignado:</span>
-        <span>${d.splitMode === 'percent' ? `${sum.toFixed(1)}% de 100%` : `${money(sum)} de ${money(d.total)}`}</span>
-      </div>
+        <div class="sum-banner ${valid ? 'is-ok' : 'is-bad'}">
+          <span>Total asignado:</span>
+          <span>${d.splitMode === 'percent' ? `${sum.toFixed(1)}% de 100%` : `${money(sum)} de ${money(total)}`}</span>
+        </div>
+        <button type="button" class="link-btn" onclick="expenseCustom(false)">Volver a partes iguales</button>
+      ` : `
+        <p class="split-preview">${total > 0 && d.splits.length ? `A partes iguales: <strong>${money(each)}</strong> cada uno. ${debtorsSentence(d)}` : 'Escribe cuánto es y elige quiénes participan.'}</p>
+        <button type="button" class="link-btn" onclick="expenseCustom(true)">Ajustar partes (porcentaje o importe distinto)</button>
+      `}
+
       ${isAdmin ? `
-        <label class="field">
-          <span>Visibilidad</span>
-          <select id="expVis"><option value="all" ${d.visibility === 'all' ? 'selected' : ''}>👨‍👩‍👦 Visible para todos</option><option value="selected" ${d.visibility === 'selected' ? 'selected' : ''}>🔒 Solo quienes participan</option></select>
+        <label class="field" style="margin-top:0.6rem;">
+          <span>¿Quién lo ve?</span>
+          <select id="expVis"><option value="all" ${d.visibility === 'all' ? 'selected' : ''}>👨‍👩‍👦 Toda la casa</option><option value="selected" ${d.visibility === 'selected' ? 'selected' : ''}>🔒 Solo quienes participan</option></select>
         </label>
       ` : ''}
       <div class="sheet-actions">
-        <button onclick="submitExpense()" class="btn-dark">${d.id ? 'Guardar cambios' : 'Crear gasto'}</button>
+        <button onclick="submitExpense()" class="btn-dark">${d.id ? 'Guardar cambios' : 'Apuntar gasto'}</button>
+        ${d.id && d.canManage ? `<button onclick="removeExpense('${d.id}')" class="btn-ghost" style="color:var(--rose);">Eliminar gasto</button>` : ''}
       </div>
     </div>
   `
 }
-// Guarda en el borrador lo escrito antes de volver a pintar el formulario
-// (al cambiar participantes, cantidades o el modo de reparto).
+// Guarda en el borrador lo escrito antes de volver a pintar el formulario.
 function expenseDraftFromForm() {
   if (!draft || !document.getElementById('expTitle')) return
   draft.title = $('#expTitle').value
-  draft.total = Number($('#expTotal').value) || 0
+  draft.total = $('#expTotal').value
   draft.recurring = $('#expRec').value === 'true'
   if ($('#expVis')) draft.visibility = $('#expVis').value
 }
-function expenseTotalChanged() { expenseDraftFromForm(); renderExpenseModal() }
+function expenseTotalChanged() {
+  expenseDraftFromForm()
+  if (!draft.custom) draft.splits = makeEqualSplits(draft.splits.map((s) => s.memberId), 'percent', 100)
+  renderExpenseModal()
+}
+function expensePayer(id) {
+  expenseDraftFromForm()
+  draft.paidBy = draft.paidBy === id ? '' : id
+  // Quien paga suele participar: se añade si no estaba.
+  if (draft.paidBy && !draft.splits.some((s) => s.memberId === id)) {
+    draft.splits.push({ memberId: id, value: 0 })
+    if (!draft.custom) { draft.splitMode = 'percent'; draft.splits = makeEqualSplits(draft.splits.map((s) => s.memberId), 'percent', 100) }
+  }
+  renderExpenseModal()
+}
 function expenseToggleMember(id) {
   expenseDraftFromForm()
   const idx = draft.splits.findIndex((s) => s.memberId === id)
   if (idx >= 0) { if (draft.splits.length > 1) draft.splits.splice(idx, 1) }
   else draft.splits.push({ memberId: id, value: 0 })
+  if (!draft.custom) { draft.splitMode = 'percent'; draft.splits = makeEqualSplits(draft.splits.map((s) => s.memberId), 'percent', 100) }
+  renderExpenseModal()
+}
+function expenseCustom(on) {
+  expenseDraftFromForm()
+  draft.custom = on
+  if (!on) { draft.splitMode = 'percent'; draft.splits = makeEqualSplits(draft.splits.map((s) => s.memberId), 'percent', 100) }
   renderExpenseModal()
 }
 function expenseSetValue(id, val) { expenseDraftFromForm(); const sp = draft.splits.find((s) => s.memberId === id); if (sp) sp.value = Number(val) || 0; renderExpenseModal() }
 function expenseMode(mode) { expenseDraftFromForm(); draft.splitMode = mode; draft.splits = makeEqualSplits(draft.splits.map((s) => s.memberId), mode, draft.total); renderExpenseModal() }
-function expenseEqual() { expenseDraftFromForm(); draft.splits = makeEqualSplits(draft.splits.map((s) => s.memberId), draft.splitMode, draft.total); renderExpenseModal() }
 
 async function submitExpense() {
-  const title = $('#expTitle').value.trim()
-  const total = Number($('#expTotal').value) || 0
-  if (!title) return toast('Ponle un concepto.', 'error')
+  expenseDraftFromForm()
+  const title = draft.title.trim()
+  const total = Math.round((Number(draft.total) || 0) * 100) / 100
+  if (!title) return toast('Escribe qué es el gasto.', 'error')
   if (total <= 0) return toast('El importe debe ser mayor que cero.', 'error')
   if (!draft.splits.length) return toast('Elige al menos una persona.', 'error')
   const sum = draft.splits.reduce((a, s) => a + (Number(s.value) || 0), 0)
   const valid = draft.splitMode === 'percent' ? Math.abs(sum - 100) < 0.02 : Math.abs(sum - total) < 0.02
-  if (!valid) return toast(draft.splitMode === 'percent' ? 'El reparto debe sumar 100%.' : 'La suma debe igualar el importe.', 'error')
-  const body = { title, total, recurring: $('#expRec').value === 'true', cycleLabel: $('#expRec').value === 'true' ? (draft.cycleLabel && draft.cycleLabel !== 'Eventual' ? draft.cycleLabel : 'Mes actual') : 'Eventual', splitMode: draft.splitMode, visibility: $('#expVis') ? $('#expVis').value : draft.visibility, splits: draft.splits.map((s) => ({ memberId: s.memberId, value: Number(s.value) || 0 })) }
+  if (!valid) return toast(draft.splitMode === 'percent' ? 'El reparto debe sumar 100%.' : 'La suma de las partes debe igualar el importe.', 'error')
+  const body = {
+    title, total, recurring: draft.recurring,
+    cycleLabel: draft.recurring ? (draft.cycleLabel && draft.cycleLabel !== 'Eventual' ? draft.cycleLabel : 'Mes actual') : 'Eventual',
+    splitMode: draft.splitMode, visibility: draft.visibility, paidBy: draft.paidBy || '',
+    splits: draft.splits.map((s) => ({ memberId: s.memberId, value: Number(s.value) || 0 })),
+  }
   const editing = Boolean(draft.id)
   try {
     if (editing) await api('/expenses/' + draft.id, { method: 'PATCH', body })
     else await api('/expenses', { method: 'POST', body })
-    closeModal(); await loadData(); toast(editing ? 'Gasto actualizado.' : 'Gasto creado.', 'ok')
+    closeModal(); await loadData(); toast(editing ? 'Gasto actualizado.' : 'Gasto apuntado.', 'ok')
   } catch (e) { toast(e.message, 'error') }
 }
 
@@ -2090,14 +2801,14 @@ function sendWelcomeWhatsApp() {
 function copyWelcome() {
   const text = welcomeText()
   const done = () => toast('Mensaje copiado.', 'ok')
-  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done).catch(() => prompt('Copia el mensaje:', text))
-  else prompt('Copia el mensaje:', text)
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done).catch(() => askText('Copia el mensaje', '', { value: text, maxlength: 2000 }, { okLabel: 'Hecho' }))
+  else askText('Copia el mensaje', '', { value: text, maxlength: 2000 }, { okLabel: 'Hecho' })
 }
 
 function shareHouseLink() {
   const url = `${location.origin}/?casa=${encodeURIComponent(DATA.household.code)}`
   const done = () => toast('Enlace copiado. Compártelo para entrar sin código.', 'ok')
-  const fallback = () => { prompt('Copia este enlace:', url) }
+  const fallback = () => { askText('Copia este enlace', '', { value: url, maxlength: 500 }, { okLabel: 'Hecho' }) }
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(url).then(done).catch(fallback)
   } else {
@@ -2168,9 +2879,9 @@ function renameCategory(id, label) {
   if (!label.trim()) return renderCatalog()
   catalogCall('/categories/' + id, 'PATCH', { label: label.trim() }, 'Nombre cambiado.')
 }
-function deleteCategory(id) {
+async function deleteCategory(id) {
   const c = DATA.categories[catalogTab].find((x) => x.id === id)
-  if (!confirm(`¿Borrar la categoría «${c ? c.label : ''}»? Lo que tenga pasará a «Otros».`)) return
+  if (!(await askConfirm(`¿Borrar la categoría «${c ? c.label : ''}»? Lo que tenga pasará a «Otros».`, '', { okLabel: 'Sí, seguir' }))) return
   catalogCall('/categories/' + id, 'DELETE', undefined, 'Categoría borrada.')
 }
 function renameStore(index, to) {
@@ -2178,9 +2889,9 @@ function renameStore(index, to) {
   if (!from || !to.trim() || to.trim() === from) return renderCatalog()
   catalogCall('/stores', 'PATCH', { from, to: to.trim() }, 'Tienda renombrada.')
 }
-function deleteStore(index) {
+async function deleteStore(index) {
   const name = knownStores()[index]
-  if (!name || !confirm(`¿Borrar la tienda «${name}»? Se quitará de todos los productos.`)) return
+  if (!name || !(await askConfirm(`¿Borrar la tienda «${name}»?`, 'Se quitará de todos los productos.', { okLabel: 'Borrar', danger: true }))) return
   if (storeFilter === name) storeFilter = 'all'
   catalogCall('/stores', 'DELETE', { name }, 'Tienda borrada.')
 }
@@ -2237,7 +2948,7 @@ function openMemberActions(id) {
 
 async function resetMemberPin(id) {
   const m = memberById(id)
-  if (!confirm(`¿Restablecer el PIN de ${m ? m.name : 'esta persona'}? Se cerrará su sesión y tendrá que entrar con un PIN nuevo.`)) return
+  if (!(await askConfirm(`¿Restablecer el PIN de ${m ? m.name : 'esta persona'}? Se cerrará su sesión y tendrá que entrar con un PIN nuevo.`, '', { okLabel: 'Sí, seguir' }))) return
   try {
     const result = await api('/members/' + id + '/reset-pin', { method: 'POST' })
     await loadData()
@@ -2247,7 +2958,7 @@ async function resetMemberPin(id) {
 
 async function removeMember(id) {
   const m = memberById(id)
-  if (!confirm(`¿Quitar a ${m ? m.name : 'esta persona'} de la casa?`)) return
+  if (!(await askConfirm(`¿Quitar a ${m ? m.name : 'esta persona'} de la casa?`, '', { okLabel: 'Sí, seguir' }))) return
   try {
     await api('/members/' + id, { method: 'DELETE' })
     closeModal()
@@ -2269,6 +2980,7 @@ async function toggleMemberRole(id, currentRole) {
 async function logout() {
   closeSettings()
   try { await api('/auth/logout', { method: 'POST' }) } catch { /* ignorar */ }
+  clearOfflineData()
   TOKEN = null
   localStorage.removeItem(TOKEN_KEY)
   DATA = null
@@ -2377,7 +3089,7 @@ function connectSSE() {
   sse.addEventListener('change', () => { if (TOKEN) loadData() })
   sse.addEventListener('error', () => { /* EventSource reintenta solo */ })
 }
-window.addEventListener('online', () => { if (TOKEN && DATA) loadData() })
+window.addEventListener('online', () => { if (TOKEN && DATA) flushOutbox().then(() => loadData()) })
 document.addEventListener('visibilitychange', () => {
   if (document.hidden || !TOKEN) return
   if (DATA) loadData()
@@ -2448,15 +3160,28 @@ async function init() {
         DATA = null
         return startNewPin(me)
       }
+      saveCache()
       renderAll()
       showApp()
       connectSSE()
       maybeShowTutorial()
+      if (readOutbox().length) flushOutbox().then(() => loadData())
       return
     } catch {
       // Un 401 ya cerró la sesión dentro de api(). Cualquier otro fallo
-      // (sin red, servidor caído) no debe echar a la persona.
-      if (TOKEN) showAuth('offline')
+      // (sin red, servidor caído) no debe echar a la persona: si hay datos
+      // guardados se enseñan; si no, la pantalla «Sin conexión».
+      if (!TOKEN) return
+      const cached = readCache()
+      if (cached && cached.me && !cached.me.mustChangePin) {
+        DATA = cached
+        renderAll()
+        showApp()
+        setOffline(true)
+        connectSSE()
+        return
+      }
+      showAuth('offline')
       return
     }
   }

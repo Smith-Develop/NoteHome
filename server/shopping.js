@@ -83,6 +83,30 @@ export function parseQuantityText(text) {
   return { qty: cleanQty(m[1]), unit: 'ud', rest: m[2].trim() }
 }
 
+// Texto libre de un producto («2 zanahorias», «1 kg de tomates», «leche x2»)
+// → { name, qty, unit }, igual que la barra de la app.
+export function parseItemText(raw) {
+  let text = String(raw || '').trim().replace(/\s+/g, ' ')
+  let qty = 1
+  let unit = 'ud'
+  let m = text.match(/^(\d+(?:[.,]\d+)?)\s*([a-záéíóúñ.]+)?\s+(?:de\s+)?(.+)$/i)
+  if (m) {
+    const parsedUnit = m[2] ? normUnit(m[2]) : 'ud'
+    qty = cleanQty(m[1])
+    if (parsedUnit) {
+      unit = parsedUnit
+      text = m[3]
+    } else {
+      text = text.replace(/^\d+(?:[.,]\d+)?\s*/, '')
+    }
+  } else if ((m = text.match(/^(.+?)\s*x\s*(\d+(?:[.,]\d+)?)$/i))) {
+    text = m[1]
+    qty = cleanQty(m[2])
+  }
+  const name = text.charAt(0).toUpperCase() + text.slice(1)
+  return { name, qty, unit }
+}
+
 export function formatQuantity(qty, unit) {
   const n = Number(qty) || 1
   const shown = n.toLocaleString('es-ES', { maximumFractionDigits: 2 })

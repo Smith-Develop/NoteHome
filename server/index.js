@@ -24,10 +24,12 @@ import { vapidPublicKey, notifyHouseholdMembers } from './push.js'
 import { registerAdminRoutes, superAdminCredentials } from './admin.js'
 import { createBackup, scheduleDailyBackups } from './backup.js'
 import { TIME_RE, buildReminder, startReminders } from './reminders.js'
+import { REPEATS, occursOn } from './calendar.js'
 import {
   UNITS,
   cleanQty,
   formatQuantity,
+  parseItemText,
   guessCategory,
   householdMemory,
   normUnit,
@@ -251,6 +253,13 @@ function serializeTask(task, session) {
     noteOptions = []
   }
   if (!Array.isArray(noteOptions)) noteOptions = []
+  let rotation = []
+  try {
+    rotation = JSON.parse(task.rotation || '[]')
+  } catch {
+    rotation = []
+  }
+  if (!Array.isArray(rotation)) rotation = []
 
   return {
     id: task.id,
@@ -263,6 +272,7 @@ function serializeTask(task, session) {
     weekday: task.weekday,
     allowNotes: Boolean(task.allow_notes),
     noteOptions,
+    rotation,
     multiPerDay,
     completionsToday,
     lastNote: lastCompletion?.note || '',
@@ -361,6 +371,7 @@ function serializeExpense(expense, session) {
     visibility: expense.visibility,
     createdBy: expense.created_by,
     createdAt: expense.created_at,
+    paidBy: expense.paid_by || null,
     splits,
     allPaid: splits.length > 0 && splits.every((split) => split.paid),
     paidCount: splits.filter((split) => split.paid).length,
@@ -558,6 +569,17 @@ function bootstrap(req) {
       shop: householdCategories(session.household_id, 'shop'),
     },
     expenses,
+    balance: pairBalances(expenseRows),
+    events: db.prepare('SELECT * FROM events WHERE household_id = ? ORDER BY date ASC, time ASC').all(session.household_id).map((row) => serializeEvent(row, session)),
+    meals: db
+      .prepare('SELECT * FROM meals WHERE household_id = ? AND date >= ? AND date <= ? ORDER BY date ASC')
+      .all(session.household_id, addDays(today, -7), addDays(today, 35))
+      .map(serializeMeal),
+    // Platos de otras semanas, para repetirlos con un toque.
+    mealSuggestions: db
+      .prepare('SELECT title, ingredients, MAX(updated_at) AS last FROM meals WHERE household_id = ? GROUP BY lower(title) ORDER BY last DESC LIMIT 40')
+      .all(session.household_id)
+      .map((row) => ({ title: row.title, ingredients: parseIds(row.ingredients) })),
     activity,
     repeatCompletions,
     stats,
@@ -882,10 +904,14 @@ function readTaskInput(body, householdId, existing = null) {
   }
   const assignedTo = clean(body.assignedTo, 80) || null
   const memberIds = Array.isArray(body.memberIds) ? [...new Set(body.memberIds.map(String))] : []
+  // Turnos: lista ordenada de personas que se van pasando la tarea.
+  const rotation = Array.isArray(body.rotation)
+    ? [...new Set(body.rotation.map((id) => clean(id, 80)).filter(Boolean))].slice(0, 12)
+    : (() => { try { return JSON.parse(existing?.rotation || '[]') } catch { return [] } })()
   const noteOptions = Array.isArray(body.noteOptions)
     ? body.noteOptions.map((option) => clean(option, 40)).filter(Boolean).slice(0, 12)
     : []
-  return { title, notes, category, visibility, recurrence, intervalDays, weekday, allowNotes, multiPerDay, dueDate, assignedTo, memberIds, noteOptions }
+  return { title, notes, category, visibility, recurrence, intervalDays, weekday, allowNotes, multiPerDay, dueDate, assignedTo, memberIds, noteOptions, rotation }
 }
 
 app.post('/api/tasks', auth, (req, res) => {
@@ -900,12 +926,15 @@ app.post('/api/tasks', auth, (req, res) => {
   const activeIds = new Set(householdMembers(req.household.id).map((m) => m.id))
   if (input.assignedTo && !activeIds.has(input.assignedTo)) input.assignedTo = null
   const members = input.memberIds.filter((id) => activeIds.has(id))
+  input.rotation = input.rotation.filter((id) => activeIds.has(id))
+  if (input.rotation.length < 2) input.rotation = []
+  if (input.rotation.length && !input.rotation.includes(input.assignedTo)) input.assignedTo = input.rotation[0]
 
   const id = uid()
   db.prepare(
     `INSERT INTO tasks (id, household_id, title, notes, category, visibility, recurrence, interval_days,
-      weekday, allow_notes, multi_per_day, note_options, due_date, assigned_to, created_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      weekday, allow_notes, multi_per_day, note_options, rotation, due_date, assigned_to, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     req.household.id,
@@ -919,6 +948,7 @@ app.post('/api/tasks', auth, (req, res) => {
     input.allowNotes ? 1 : 0,
     input.multiPerDay ? 1 : 0,
     JSON.stringify(input.noteOptions),
+    JSON.stringify(input.rotation),
     input.dueDate,
     input.assignedTo,
     req.session.id,
@@ -967,11 +997,14 @@ app.patch('/api/tasks/:id', auth, (req, res) => {
   }
   const activeIds = new Set(householdMembers(req.household.id).map((m) => m.id))
   const members = input.memberIds.filter((id) => activeIds.has(id))
-  const assignedTo = input.assignedTo && activeIds.has(input.assignedTo) ? input.assignedTo : null
+  let assignedTo = input.assignedTo && activeIds.has(input.assignedTo) ? input.assignedTo : null
+  let rotation = input.rotation.filter((id) => activeIds.has(id))
+  if (rotation.length < 2) rotation = []
+  if (rotation.length && !rotation.includes(assignedTo)) assignedTo = rotation[0]
 
   db.prepare(
     `UPDATE tasks SET title=?, notes=?, category=?, visibility=?, recurrence=?, interval_days=?,
-      weekday=?, allow_notes=?, multi_per_day=?, note_options=?, due_date=?, assigned_to=?, archived=0 WHERE id=?`,
+      weekday=?, allow_notes=?, multi_per_day=?, note_options=?, rotation=?, due_date=?, assigned_to=?, archived=0 WHERE id=?`,
   ).run(
     input.title,
     input.notes,
@@ -983,6 +1016,7 @@ app.patch('/api/tasks/:id', auth, (req, res) => {
     input.allowNotes ? 1 : 0,
     input.multiPerDay ? 1 : 0,
     JSON.stringify(input.noteOptions),
+    JSON.stringify(rotation),
     input.dueDate,
     assignedTo,
     task.id,
@@ -1050,15 +1084,30 @@ app.post('/api/tasks/:id/complete', auth, (req, res) => {
       ? task.due_date
       : nextDue(prevDue < today ? today : prevDue, task.recurrence, task.interval_days, task.weekday)
 
-  db.prepare('UPDATE tasks SET completed_by = ?, completed_at = ?, due_date = ? WHERE id = ?').run(
+  // Por turnos: al completarla pasa a la siguiente persona de la lista.
+  let rotation = []
+  try {
+    rotation = JSON.parse(task.rotation || '[]')
+  } catch {
+    rotation = []
+  }
+  const activeIds = new Set(householdMembers(req.household.id).map((m) => m.id))
+  rotation = Array.isArray(rotation) ? rotation.filter((id) => activeIds.has(id)) : []
+  let nextAssigned = task.assigned_to
+  if (!multiPerDay && rotation.length > 1) {
+    const idx = rotation.indexOf(task.assigned_to)
+    nextAssigned = rotation[(idx + 1) % rotation.length]
+  }
+  db.prepare('UPDATE tasks SET completed_by = ?, completed_at = ?, due_date = ?, assigned_to = ? WHERE id = ?').run(
     req.session.id,
     nowIso(),
     nextDate,
+    nextAssigned,
     task.id,
   )
   db.prepare(
-    'INSERT INTO completions (id, task_id, member_id, completed_at, due_before, note) VALUES (?, ?, ?, ?, ?, ?)',
-  ).run(uid(), task.id, req.session.id, nowIso(), prevDue, note)
+    'INSERT INTO completions (id, task_id, member_id, completed_at, due_before, note, assigned_before) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  ).run(uid(), task.id, req.session.id, nowIso(), prevDue, note, task.assigned_to)
 
   logActivity({
     householdId: req.household.id,
@@ -1104,8 +1153,10 @@ app.post('/api/tasks/:id/undo', auth, (req, res) => {
       task.id,
     )
   } else {
-    db.prepare('UPDATE tasks SET completed_by = NULL, completed_at = NULL, due_date = ? WHERE id = ?').run(
+    db.prepare('UPDATE tasks SET completed_by = NULL, completed_at = NULL, due_date = ?, assigned_to = ? WHERE id = ?').run(
       task.recurrence === 'none' ? task.due_date : last?.due_before || task.due_date || dateKey(),
+      // Deshacer también devuelve el turno a quien le tocaba.
+      last && parseIds(task.rotation).length > 1 ? last.assigned_before : task.assigned_to,
       task.id,
     )
     if (last) db.prepare('DELETE FROM completions WHERE id = ?').run(last.id)
@@ -1508,7 +1559,9 @@ function readExpenseInput(body, existing = null) {
     seen.add(memberId)
     splits.push({ memberId, value })
   }
-  return { title, total, recurring, cycleLabel, splitMode, visibility, splits }
+  // Sin «paidBy» en la petición se conserva el que hubiera; '' lo quita.
+  const paidBy = body.paidBy === undefined ? existing?.paid_by || null : clean(body.paidBy, 80) || null
+  return { title, total, recurring, cycleLabel, splitMode, visibility, splits, paidBy }
 }
 
 function validateExpenseSplit(input) {
@@ -1532,23 +1585,69 @@ function persistExpense(input, householdId, createdBy, existingId = null) {
   // Alguien que ya no vive en casa conserva su parte en los gastos donde ya
   // estaba (si no, el reparto dejaría de sumar el total).
   const splits = input.splits.filter((split) => activeIds.has(split.memberId) || previousPaid.has(split.memberId))
+  const previousPayer = existingId ? db.prepare('SELECT paid_by FROM expenses WHERE id = ?').get(existingId)?.paid_by : null
+  const paidBy = input.paidBy && (activeIds.has(input.paidBy) || input.paidBy === previousPayer) ? input.paidBy : null
   if (existingId) {
     db.prepare(
-      `UPDATE expenses SET title=?, total=?, recurring=?, cycle_label=?, split_mode=?, visibility=?, archived=0 WHERE id=?`,
-    ).run(input.title, input.total, input.recurring ? 1 : 0, input.cycleLabel, input.splitMode, input.visibility, id)
+      `UPDATE expenses SET title=?, total=?, recurring=?, cycle_label=?, split_mode=?, visibility=?, paid_by=?, archived=0 WHERE id=?`,
+    ).run(input.title, input.total, input.recurring ? 1 : 0, input.cycleLabel, input.splitMode, input.visibility, paidBy, id)
     db.prepare('DELETE FROM expense_splits WHERE expense_id = ?').run(id)
   } else {
     db.prepare(
-      `INSERT INTO expenses (id, household_id, title, total, recurring, cycle_label, split_mode, visibility, created_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(id, householdId, input.title, input.total, input.recurring ? 1 : 0, input.cycleLabel, input.splitMode, input.visibility, createdBy, nowIso())
+      `INSERT INTO expenses (id, household_id, title, total, recurring, cycle_label, split_mode, visibility, paid_by, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(id, householdId, input.title, input.total, input.recurring ? 1 : 0, input.cycleLabel, input.splitMode, input.visibility, paidBy, createdBy, nowIso())
   }
   const insertSplit = db.prepare('INSERT INTO expense_splits (expense_id, member_id, value, paid, paid_at) VALUES (?, ?, ?, ?, ?)')
   for (const split of splits) {
     const prev = previousPaid.get(split.memberId)
-    insertSplit.run(id, split.memberId, split.value, prev?.paid ? 1 : 0, prev?.paid ? prev.paidAt : null)
+    // La parte de quien pagó el gasto cuenta como pagada.
+    const isPayer = split.memberId === paidBy
+    const paid = isPayer || Boolean(prev?.paid)
+    insertSplit.run(id, split.memberId, split.value, paid ? 1 : 0, paid ? prev?.paidAt || nowIso() : null)
   }
   return id
+}
+
+/* ---- balance: quién debe a quién ---- */
+
+// Deudas por parejas ya compensadas, en céntimos, a partir de las partes sin
+// pagar de los gastos que tienen pagador. `items` son las partes que se
+// marcarían como pagadas al saldar esa pareja.
+function pairBalances(expenseRows) {
+  const owe = new Map() // "deudor|acreedor" → céntimos
+  for (const expense of expenseRows) {
+    if (!expense.paid_by) continue
+    for (const split of expenseSplitRows(expense.id)) {
+      if (split.paid || split.member_id === expense.paid_by) continue
+      const key = `${split.member_id}|${expense.paid_by}`
+      owe.set(key, (owe.get(key) || 0) + Math.round(expenseEuro(expense.split_mode, expense.total, split.value) * 100))
+    }
+  }
+  const pairs = []
+  const done = new Set()
+  for (const key of owe.keys()) {
+    const [a, b] = key.split('|')
+    const pairKey = [a, b].sort().join('|')
+    if (done.has(pairKey)) continue
+    done.add(pairKey)
+    const net = (owe.get(`${a}|${b}`) || 0) - (owe.get(`${b}|${a}`) || 0)
+    if (net > 0) pairs.push({ from: a, to: b, amount: net / 100 })
+    else if (net < 0) pairs.push({ from: b, to: a, amount: -net / 100 })
+  }
+  return pairs.sort((x, y) => y.amount - x.amount)
+}
+
+// Partes pendientes entre dos personas, en los dos sentidos.
+function pairPendingSplits(householdId, x, y) {
+  return db
+    .prepare(
+      `SELECT s.expense_id, s.member_id, s.value, e.title, e.total, e.split_mode, e.paid_by
+       FROM expense_splits s JOIN expenses e ON e.id = s.expense_id
+       WHERE e.household_id = ? AND e.archived = 0 AND s.paid = 0
+         AND ((s.member_id = ? AND e.paid_by = ?) OR (s.member_id = ? AND e.paid_by = ?))`,
+    )
+    .all(householdId, x, y, y, x)
 }
 
 app.post('/api/expenses', auth, (req, res) => {
@@ -1684,6 +1783,73 @@ app.post('/api/expenses/:id/paid', auth, (req, res) => {
   res.json({ ok: true })
 })
 
+// Saldar las cuentas entre dos personas: se marcan como pagadas todas las
+// partes pendientes entre ellas (en los dos sentidos).
+app.post('/api/balance/settle', auth, (req, res) => {
+  const from = clean(req.body?.from, 80)
+  const to = clean(req.body?.to, 80)
+  if (!from || !to || from === to) return res.status(400).json({ error: 'Elige las dos personas.' })
+  if (req.session.role !== 'admin' && req.session.id !== from && req.session.id !== to) {
+    return res.status(403).json({ error: 'Solo las personas implicadas o un administrador pueden saldar estas cuentas.' })
+  }
+  const items = pairPendingSplits(req.household.id, from, to)
+  if (!items.length) return res.status(409).json({ error: 'No hay nada pendiente entre estas personas.' })
+  const cents = items.reduce((sum, it) => {
+    const amount = Math.round(expenseEuro(it.split_mode, it.total, it.value) * 100)
+    return sum + (it.member_id === from ? amount : -amount)
+  }, 0)
+  const paidAt = nowIso()
+  const mark = db.prepare('UPDATE expense_splits SET paid = 1, paid_at = ? WHERE expense_id = ? AND member_id = ?')
+  for (const it of items) mark.run(paidAt, it.expense_id, it.member_id)
+
+  const names = new Map(householdMembers(req.household.id, { activeOnly: false }).map((m) => [m.id, m.name]))
+  const amount = (Math.abs(cents) / 100).toFixed(2).replace('.', ',')
+  const payer = cents >= 0 ? from : to
+  const payee = cents >= 0 ? to : from
+  logActivity({
+    householdId: req.household.id,
+    memberId: req.session.id,
+    type: 'expense_settled',
+    title: `marcó que ${names.get(payer) || 'alguien'} saldó ${amount} € con ${names.get(payee) || 'alguien'}`,
+    detail: items.map((it) => it.title).filter((v, i, a) => a.indexOf(v) === i).slice(0, 3).join(', '),
+  })
+  const other = req.session.id === from ? to : req.session.id === to ? from : null
+  const recipients = [from, to].filter((id) => id !== req.session.id)
+  notifyHouseholdMembers(recipients, {
+    title: 'Cuentas saldadas',
+    body: `${req.session.name} marcó que ${names.get(payer)} pagó ${amount} € a ${names.get(payee)}.`,
+    url: '/gastos',
+    tag: `settle-${from}-${to}`,
+  })
+  broadcast(req.household.id)
+  res.json({
+    ok: true,
+    amount: Math.abs(cents) / 100,
+    other,
+    items: items.map((it) => ({ expenseId: it.expense_id, memberId: it.member_id })),
+  })
+})
+
+// Deshacer un saldo recién hecho: vuelve a dejar pendientes esas partes.
+app.post('/api/balance/unsettle', auth, (req, res) => {
+  const items = Array.isArray(req.body?.items) ? req.body.items.slice(0, 200) : []
+  const unmark = db.prepare(
+    `UPDATE expense_splits SET paid = 0, paid_at = NULL
+     WHERE expense_id = ? AND member_id = ?
+       AND expense_id IN (SELECT id FROM expenses WHERE household_id = ? AND (paid_by IS NULL OR paid_by <> ?))`,
+  )
+  for (const it of items) {
+    const memberId = clean(it?.memberId, 80)
+    if (req.session.role !== 'admin' && memberId !== req.session.id) {
+      const expense = db.prepare('SELECT paid_by FROM expenses WHERE id = ?').get(clean(it?.expenseId, 80))
+      if (expense?.paid_by !== req.session.id) continue
+    }
+    unmark.run(clean(it?.expenseId, 80), memberId, req.household.id, memberId)
+  }
+  broadcast(req.household.id)
+  res.json({ ok: true })
+})
+
 app.post('/api/expenses/:id/cycle', auth, (req, res) => {
   const expense = db
     .prepare('SELECT * FROM expenses WHERE id = ? AND household_id = ? AND archived = 0')
@@ -1711,7 +1877,14 @@ app.post('/api/expenses/:id/cycle', auth, (req, res) => {
     .join(' ')
   const newLabel = clean(req.body?.cycleLabel, 60) || expense.cycle_label
 
+  // Quién paga este periodo: el que se indique o el de siempre.
+  const nextPayer = req.body?.paidBy !== undefined ? clean(req.body.paidBy, 80) || null : expense.paid_by
+  const payer = nextPayer && householdMembers(req.household.id).some((m) => m.id === nextPayer) ? nextPayer : null
   db.prepare('UPDATE expense_splits SET paid = 0, paid_at = NULL WHERE expense_id = ?').run(expense.id)
+  db.prepare('UPDATE expenses SET paid_by = ? WHERE id = ?').run(payer, expense.id)
+  if (payer) {
+    db.prepare('UPDATE expense_splits SET paid = 1, paid_at = ? WHERE expense_id = ? AND member_id = ?').run(nowIso(), expense.id, payer)
+  }
   db.prepare('UPDATE expenses SET cycle_label = ? WHERE id = ?').run(newLabel, expense.id)
   logActivity({
     householdId: req.household.id,
@@ -1892,6 +2065,154 @@ app.delete('/api/members/:id', auth, adminOnly, (req, res) => {
   res.json({ ok: true })
 })
 
+/* ---------------- agenda familiar ---------------- */
+
+function parseIds(value) {
+  try {
+    const list = JSON.parse(value || '[]')
+    return Array.isArray(list) ? list : []
+  } catch {
+    return []
+  }
+}
+
+function serializeEvent(row, session) {
+  return {
+    id: row.id,
+    title: row.title,
+    date: row.date,
+    time: row.time,
+    repeat: row.repeat,
+    memberIds: parseIds(row.member_ids),
+    notes: row.notes,
+    createdBy: row.created_by,
+    canManage: session.role === 'admin' || row.created_by === session.id,
+  }
+}
+
+function readEventInput(body, householdId, existing = null) {
+  const title = clean(body.title, 120) || existing?.title || ''
+  const date = validDate(body.date) ? body.date : existing?.date || ''
+  const time = body.time === undefined ? existing?.time || '' : TIME_RE.test(String(body.time || '')) ? body.time : ''
+  const repeat = REPEATS.has(body.repeat) ? body.repeat : existing?.repeat || 'none'
+  const activeIds = new Set(householdMembers(householdId).map((m) => m.id))
+  const memberIds = Array.isArray(body.memberIds)
+    ? [...new Set(body.memberIds.map(String))].filter((id) => activeIds.has(id))
+    : parseIds(existing?.member_ids)
+  const notes = body.notes === undefined ? existing?.notes || '' : cleanMultiline(body.notes, 400)
+  return { title, date, time, repeat, memberIds, notes }
+}
+
+function eventWhen(input) {
+  const [y, m, d] = input.date.split('-').map(Number)
+  const day = new Date(y, m - 1, d, 12).toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric', month: 'short' })
+  return `${day}${input.time ? `, ${input.time}` : ''}`
+}
+
+app.post('/api/events', auth, (req, res) => {
+  const input = readEventInput(req.body || {}, req.household.id)
+  if (!input.title) return res.status(400).json({ error: 'Ponle un nombre al evento.' })
+  if (!input.date) return res.status(400).json({ error: 'Elige el día del evento.' })
+  const id = uid()
+  db.prepare(
+    `INSERT INTO events (id, household_id, title, date, time, repeat, member_ids, notes, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(id, req.household.id, input.title, input.date, input.time, input.repeat, JSON.stringify(input.memberIds), input.notes, req.session.id, nowIso())
+  logActivity({ householdId: req.household.id, memberId: req.session.id, type: 'event_created', entityId: id, title: `añadió «${input.title}» a la agenda`, detail: eventWhen(input) })
+  const recipients = (input.memberIds.length ? input.memberIds : householdMembers(req.household.id).map((m) => m.id)).filter((mid) => mid !== req.session.id)
+  notifyHouseholdMembers(recipients, { title: 'Nuevo en la agenda', body: `${input.title} · ${eventWhen(input)}`, url: '/agenda', tag: `event-${id}` })
+  broadcast(req.household.id)
+  res.status(201).json({ ok: true, id })
+})
+
+app.patch('/api/events/:id', auth, (req, res) => {
+  const row = db.prepare('SELECT * FROM events WHERE id = ? AND household_id = ?').get(req.params.id, req.household.id)
+  if (!row) return res.status(404).json({ error: 'Ese evento ya no existe.' })
+  if (req.session.role !== 'admin' && row.created_by !== req.session.id) return res.status(403).json({ error: 'Solo quien lo creó o un administrador puede cambiarlo.' })
+  const input = readEventInput(req.body || {}, req.household.id, row)
+  if (!input.title || !input.date) return res.status(400).json({ error: 'El evento necesita nombre y día.' })
+  db.prepare('UPDATE events SET title=?, date=?, time=?, repeat=?, member_ids=?, notes=? WHERE id=?').run(
+    input.title, input.date, input.time, input.repeat, JSON.stringify(input.memberIds), input.notes, row.id,
+  )
+  broadcast(req.household.id)
+  res.json({ ok: true })
+})
+
+app.delete('/api/events/:id', auth, (req, res) => {
+  const row = db.prepare('SELECT * FROM events WHERE id = ? AND household_id = ?').get(req.params.id, req.household.id)
+  if (!row) return res.status(404).json({ error: 'Ese evento ya no existe.' })
+  if (req.session.role !== 'admin' && row.created_by !== req.session.id) return res.status(403).json({ error: 'Solo quien lo creó o un administrador puede borrarlo.' })
+  db.prepare('DELETE FROM events WHERE id = ?').run(row.id)
+  logActivity({ householdId: req.household.id, memberId: req.session.id, type: 'event_deleted', title: `quitó «${row.title}» de la agenda` })
+  broadcast(req.household.id)
+  res.json({ ok: true })
+})
+
+/* ---------------- menú semanal ---------------- */
+
+const MEAL_SLOTS = new Set(['comida', 'cena'])
+const serializeMeal = (row) => ({ id: row.id, date: row.date, slot: row.slot, title: row.title, ingredients: parseIds(row.ingredients) })
+
+// Guarda el plato de un día y comida; sin nombre, lo quita.
+app.put('/api/meals', auth, (req, res) => {
+  const date = validDate(req.body?.date) ? req.body.date : ''
+  const slot = MEAL_SLOTS.has(req.body?.slot) ? req.body.slot : ''
+  if (!date || !slot) return res.status(400).json({ error: 'Falta el día o la comida.' })
+  const title = clean(req.body?.title, 120)
+  if (!title) {
+    db.prepare('DELETE FROM meals WHERE household_id = ? AND date = ? AND slot = ?').run(req.household.id, date, slot)
+    broadcast(req.household.id)
+    return res.json({ ok: true, removed: true })
+  }
+  const ingredients = Array.isArray(req.body?.ingredients)
+    ? [...new Set(req.body.ingredients.map((i) => clean(i, 90)).filter(Boolean))].slice(0, 40)
+    : []
+  db.prepare(
+    `INSERT INTO meals (id, household_id, date, slot, title, ingredients, created_by, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (household_id, date, slot) DO UPDATE SET title = excluded.title, ingredients = excluded.ingredients, updated_at = excluded.updated_at`,
+  ).run(uid(), req.household.id, date, slot, title, JSON.stringify(ingredients), req.session.id, nowIso())
+  broadcast(req.household.id)
+  res.json({ ok: true })
+})
+
+// Pasa los ingredientes de uno o varios platos a la lista de la compra.
+app.post('/api/meals/to-shopping', auth, (req, res) => {
+  const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String).slice(0, 60) : []
+  const rows = ids.length
+    ? db.prepare(`SELECT * FROM meals WHERE household_id = ? AND id IN (${ids.map(() => '?').join(',')})`).all(req.household.id, ...ids)
+    : []
+  const shopSlugs = categorySlugs(req.household.id, 'shop')
+  const pending = pendingNameKeys(req.household.id)
+  let count = 0
+  let skipped = 0
+  const added = []
+  for (const row of rows) {
+    for (const raw of parseIds(row.ingredients)) {
+      const item = readShopItem(parseItemText(raw), req.household.id, shopSlugs)
+      if (!item.name || pending.has(nameKey(item.name))) {
+        skipped += 1
+        continue
+      }
+      pending.add(nameKey(item.name))
+      insertShopItem(req.household.id, req.session.id, item, { note: `Para: ${row.title}`.slice(0, 160) })
+      added.push(item.name)
+      count += 1
+    }
+  }
+  if (count) {
+    logActivity({
+      householdId: req.household.id,
+      memberId: req.session.id,
+      type: 'item_added',
+      title: `añadió ${count} ingrediente${count === 1 ? '' : 's'} del menú a la compra`,
+      detail: added.slice(0, 3).join(', ') + (added.length > 3 ? '…' : ''),
+    })
+    broadcast(req.household.id)
+  }
+  res.json({ ok: true, count, skipped })
+})
+
 /* ---------------- recordatorios ---------------- */
 
 // Lo que necesita un recordatorio: las tareas que esa persona puede ver y las
@@ -1905,7 +2226,18 @@ function reminderContext(member) {
   const urgentShopping = db
     .prepare("SELECT COUNT(*) AS n FROM shopping_items WHERE household_id = ? AND status = 'pending' AND priority = 1")
     .get(member.household_id).n
-  return { tasks, urgentShopping }
+  const today = dateKey()
+  const events = db
+    .prepare('SELECT * FROM events WHERE household_id = ?')
+    .all(member.household_id)
+    .filter((e) => occursOn(e, today))
+    .filter((e) => {
+      const ids = parseIds(e.member_ids)
+      return !ids.length || ids.includes(member.id)
+    })
+    .sort((a, b) => (a.time || '99').localeCompare(b.time || '99'))
+    .map((e) => ({ title: e.title, time: e.time }))
+  return { tasks, urgentShopping, events }
 }
 
 app.get('/api/reminders/preview', auth, (req, res) => {
