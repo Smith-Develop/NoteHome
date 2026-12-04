@@ -1,9 +1,10 @@
 /* NoteHome service worker · shell offline + notificaciones push */
-const VERSION = 'notehome-v1'
+const VERSION = 'notehome-v2'
 const SHELL = [
   '/',
   '/index.html',
   '/manifest.webmanifest',
+  '/tailwind.css',
   '/favicon.svg',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
@@ -50,7 +51,13 @@ self.addEventListener('fetch', (event) => {
     return
   }
 
-  if (url.pathname.startsWith('/assets/') || url.pathname.startsWith('/icons/') || url.pathname.startsWith('/fonts/')) {
+  // Estáticos (incluido el CSS): se sirven de la caché y se actualizan detrás.
+  if (
+    url.pathname.startsWith('/assets/') ||
+    url.pathname.startsWith('/icons/') ||
+    url.pathname.startsWith('/fonts/') ||
+    /\.(css|svg|png|webmanifest)$/.test(url.pathname)
+  ) {
     event.respondWith(
       caches.match(request).then((cached) => {
         const network = fetch(request)

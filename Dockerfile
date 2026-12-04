@@ -11,6 +11,8 @@ FROM node:24-alpine
 WORKDIR /app
 ENV NODE_ENV=production
 ENV HOST=0.0.0.0
+# «Hoy» y las tareas del día se calculan con esta zona horaria.
+ENV TZ=Europe/Madrid
 COPY package.json package-lock.json ./
 RUN npm install --omit=dev
 COPY server ./server

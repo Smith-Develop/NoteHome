@@ -76,8 +76,9 @@ Pensado para escalar: la API de superadmin (`/api/admin/*`) es el punto de parti
 | `HOST` | `0.0.0.0` | Interfaz de escucha. |
 | `DATA_DIR` | `./data` | Carpeta de base de datos, claves VAPID y secretos. |
 | `SUPERADMIN_USER` | `admin` | Usuario del panel superadmin. |
-| `SUPERADMIN_PASSWORD` | `admin` | Contraseña del superadmin. |
+| `SUPERADMIN_PASSWORD` | `admin` | Contraseña del superadmin. Con `NODE_ENV=production` (Docker), el panel no deja entrar mientras siga siendo `admin`. |
 | `SUPERADMIN_SECRET` | *(generada)* | Secreto para firmar tokens de superadmin. |
+| `TZ` | `Europe/Madrid` (Docker) | Zona horaria con la que se calcula «hoy» en tareas y recurrencias. |
 | `VAPID_SUBJECT` | `mailto:hola@panelhogar.local` | Contacto de las notificaciones push. |
 
 ---

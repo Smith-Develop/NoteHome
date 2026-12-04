@@ -79,6 +79,8 @@
     .toast { position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 100; max-width: 90%; padding: 11px 16px; border-radius: 14px; background: #2b2950; color: #fff; border: 1px solid rgba(255,255,255,0.14); font-size: 0.82rem; font-weight: 700; box-shadow: 0 12px 30px rgba(8,7,22,0.45); animation: slideUp .25s ease; }
     .toast--error { background: #9f1239; }
     .toast--ok { background: #065f46; }
+    .toast { display: flex; align-items: center; gap: 0.9rem; }
+    .toast-action { flex: 0 0 auto; min-height: 2.25rem; padding: 0 0.8rem; border: 1px solid rgba(255,255,255,0.35); border-radius: 0.6rem; background: rgba(255,255,255,0.12); color: #fff; font-weight: 900; font-size: 0.8rem; }
 
     /* Asegura que cualquier elemento con la clase `hidden` quede oculto aunque
        otra clase semántica defina `display`. */
@@ -724,6 +726,11 @@
     .review-label select option { background: #232245; color: #ffffff; }
 
     .form-actions { display: grid; gap: 0.45rem; margin-top: 0.9rem; }
+    .check-line { display: flex; align-items: center; gap: 0.6rem; min-height: 2.75rem; color: #fff; font-size: 0.85rem; font-weight: 800; }
+    .check-line input { width: 1.25rem; height: 1.25rem; accent-color: #ff7eb3; }
+    .bought-head { display: flex; align-items: center; justify-content: space-between; padding-right: 1rem; }
+    .bought-head .section-label { margin: 0; padding-top: 1rem; }
+    .bought-head .link-btn { padding-top: 1rem; min-height: 2.75rem; }
     .btn-dark, .btn-ghost { width: 100%; padding: 0.78rem; border-radius: 0.9rem; font-size: 0.8rem; font-weight: 900; }
     .btn-dark { border: 0; background: linear-gradient(135deg, #ff7eb3 0%, #ff5894 100%); color: #ffffff; }
     .btn-ghost { border: 0; background: transparent; color: var(--muted); }
@@ -1009,7 +1016,94 @@
     .tutorial-btn-ghost { background: transparent; color: var(--muted); border: 0; }
     .tutorial-btn-primary { background: linear-gradient(135deg, #ff7eb3 0%, #ff5894 100%); color: #fff; border: 0; }
 
+    /* ---- listas a pantalla completa ----
+       Las vistas ocupan todo el ancho: sin tarjeta ni margen alrededor. Cada
+       fila es una línea de la lista separada por una raya fina. */
+    [hidden] { display: none !important; }
+    .app-main { padding: 0; }
+    .nav-grid { padding: 1.15rem 1.1rem 1.4rem; }
+    .view { gap: 0; padding-bottom: 5.5rem; }
+    .view > section { min-width: 0; }
+    .panel, .view .panel {
+      padding: 0;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      box-shadow: none;
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+    }
+    .panel-head { margin: 0; padding: 1rem 1rem 0.6rem; }
+    .panel > .quick-form, .panel > .hint, .panel > .suggestions, .panel > .draft-box,
+    .panel > .empty, .panel > .repeat-box { margin-inline: 1rem; }
+    .panel > .quick-form { margin-bottom: 0.2rem; }
+    .panel > .draft-box { margin-top: 0.75rem; }
+    .section-label { margin: 1rem 0 0; padding: 0 1rem 0.4rem; }
+    .store-group { margin-top: 0.6rem; }
+    .store-head { margin: 0; padding: 0.35rem 1rem; }
+
+    .item-row, .task-row, .activity-item, .bought-row {
+      border: 0;
+      border-bottom: 1px solid var(--line);
+      border-radius: 0;
+      background: transparent;
+      padding: 0.85rem 1rem;
+      min-height: 3.5rem;
+    }
+    .item-row + .item-row, .task-row + .task-row,
+    .activity-item + .activity-item, .bought-row + .bought-row { margin-top: 0; }
+    .bought-box { margin-top: 0.6rem; padding-top: 0; border-top: 0; }
+    .bought-row { background: rgba(46, 213, 115, 0.06); }
+    .store-group .item-row:first-of-type, .panel > .task-row:first-of-type { border-top: 1px solid var(--line); }
+    .item-remove, .task-edit { min-width: 2.75rem; min-height: 2.75rem; }
+
+    .expense-card {
+      padding: 1rem;
+      border: 0;
+      border-bottom: 1px solid var(--line);
+      border-radius: 0;
+      background: transparent;
+      box-shadow: none;
+      backdrop-filter: none;
+    }
+    .expense-card + .expense-card { margin-top: 0; }
+    .expense-card.is-complete { background: rgba(46, 213, 115, 0.05); }
+    .view > section > .expense-card:first-of-type { border-top: 1px solid var(--line); }
+    .split-row {
+      padding: 0.6rem 0;
+      border: 0;
+      border-top: 1px solid var(--line);
+      border-radius: 0;
+      background: transparent;
+    }
+    .split-row + .split-row { margin-top: 0; }
+    .split-row.is-paid { background: transparent; }
+    .paid-btn { min-height: 2.5rem; padding-inline: 0.85rem; }
+
+    /* ---- acceso a pantalla completa (sin tarjeta) ---- */
+    .auth-overlay { padding: max(2rem, env(safe-area-inset-top)) 1.25rem 2rem; }
+    .auth-card {
+      max-width: 440px;
+      padding: 0;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      box-shadow: none;
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+    }
+    #authMemberList { gap: 0 !important; border-top: 1px solid var(--line); }
+    .member-btn {
+      padding: 0.85rem 0.25rem;
+      border: 0;
+      border-bottom: 1px solid var(--line);
+      border-radius: 0;
+      background: transparent;
+      min-height: 4rem;
+    }
+
     @media (min-width: 640px) {
+      .view { max-width: 720px; width: 100%; margin-inline: auto; }
       .sheet-panel { margin: auto; border-radius: var(--radius-xl); }
       .fab-wrap { right: max(1.5rem, calc(50% - 240px + 1.5rem)); bottom: 4.8rem; }
     }
@@ -1160,7 +1254,7 @@
           </span>
           <span class="nav-copy">
             <span class="nav-title nav-title--rose">Actividad</span>
-            <span class="nav-sub">Quién hizo qué</span>
+            <span class="nav-sub" id="sub-actividad">Quién hizo qué</span>
           </span>
         </button>
       </section>
@@ -1268,13 +1362,26 @@
     const REC_LABEL = { none: 'Puntual', daily: 'Diaria', weekdays: 'L–V', weekly: 'Semanal', monthly: 'Mensual', custom: 'Cada X días' }
     const MEMBER_COLORS = ['#2563EB', '#E11D48', '#059669', '#D97706', '#7C3AED', '#0891B2', '#DB2777', '#4D7C0F']
 
-    function toast(msg, tone) {
+    // action opcional: { label, run } muestra un botón (p. ej. «Deshacer»).
+    function toast(msg, tone, action) {
+      if (!msg) return
       const host = $('#toastHost')
       const el = document.createElement('div')
       el.className = 'toast ' + (tone === 'error' ? 'toast--error' : tone === 'ok' ? 'toast--ok' : '')
-      el.textContent = msg
+      el.setAttribute('role', tone === 'error' ? 'alert' : 'status')
+      const text = document.createElement('span')
+      text.textContent = msg
+      el.appendChild(text)
+      if (action) {
+        const btn = document.createElement('button')
+        btn.type = 'button'
+        btn.className = 'toast-action'
+        btn.textContent = action.label
+        btn.onclick = () => { el.remove(); action.run() }
+        el.appendChild(btn)
+      }
       host.appendChild(el)
-      setTimeout(() => el.remove(), 3600)
+      setTimeout(() => el.remove(), action ? 6000 : 3600)
     }
 
     // =========================================================
@@ -1285,7 +1392,13 @@
     const PROFILE_KEY = 'notehome.profile'
     let TOKEN = localStorage.getItem(TOKEN_KEY)
     let DATA = null
-    let currentTab = 'home'
+    // Cada pantalla tiene su dirección (/compras, /tareas…): así funcionan el
+    // botón Atrás del móvil y los enlaces de las notificaciones.
+    const TAB_PATHS = { home: '/', compras: '/compras', tareas: '/tareas', gastos: '/gastos', actividad: '/actividad' }
+    function tabFromPath(path) {
+      return Object.keys(TAB_PATHS).find((tab) => TAB_PATHS[tab] === path) || 'home'
+    }
+    let currentTab = tabFromPath(location.pathname)
     let storeFilter = 'all'
     let shoppingDraft = []
     let completionTaskId = null
@@ -1293,7 +1406,17 @@
     let noteOptionsDraft = []
     let deferredInstallPrompt = null
 
+    // Evita enviar dos veces la misma acción por un doble toque.
+    const inflight = new Set()
     async function api(path, { method = 'GET', body } = {}) {
+      const key = method + ' ' + path
+      if (method !== 'GET') {
+        if (inflight.has(key)) throw new Error('')
+        inflight.add(key)
+      }
+      try { return await apiRequest(path, method, body) } finally { if (method !== 'GET') inflight.delete(key) }
+    }
+    async function apiRequest(path, method, body) {
       const headers = {}
       if (body !== undefined) headers['Content-Type'] = 'application/json'
       if (TOKEN) headers['Authorization'] = 'Bearer ' + TOKEN
@@ -1487,18 +1610,32 @@
     // =========================================================
     // 4. DATOS Y RENDER
     // =========================================================
-    async function loadData() {
-      try {
-        DATA = await api('/bootstrap')
-        renderAll()
-      } catch (e) {
-        if (!TOKEN) return
-        toast(e.message, 'error')
-      }
+    // Si llegan varias recargas a la vez (la propia acción + el aviso en
+    // tiempo real), se hace una sola petición y, como mucho, otra al final.
+    let loading = null
+    let reloadAgain = false
+    function loadData() {
+      if (loading) { reloadAgain = true; return loading }
+      loading = (async () => {
+        do {
+          reloadAgain = false
+          try {
+            DATA = await api('/bootstrap')
+            renderAll()
+          } catch (e) {
+            if (!TOKEN) return
+            toast(e.message, 'error')
+            return
+          }
+        } while (reloadAgain)
+      })().finally(() => { loading = null })
+      return loading
     }
 
     function me() { return DATA.me }
-    function memberById(id) { return DATA.members.find((m) => m.id === id) }
+    // Incluye a quien ya no vive en casa, para que su nombre siga saliendo en
+    // gastos e historial.
+    function memberById(id) { return DATA.members.find((m) => m.id === id) || (DATA.formerMembers || []).find((m) => m.id === id) }
 
     function renderAll() {
       renderHeader()
@@ -1560,7 +1697,11 @@
       $('#badge-gastos').textContent = money0(myPending)
       $('#sub-gastos').textContent = myPending > 0 ? `Tu pendiente: ${money(myPending)}` : 'Estás al día'
 
-      $('#badge-actividad').textContent = DATA.activity.length
+      // El número de Actividad son las novedades sin ver, no todo el historial.
+      const unread = currentTab === 'actividad' ? 0 : DATA.unread || 0
+      $('#badge-actividad').textContent = unread
+      $('#badge-actividad').hidden = !unread
+      $('#sub-actividad').textContent = unread ? `${unread} novedad${unread === 1 ? '' : 'es'}` : 'Quién hizo qué'
 
       ;['compras', 'tareas', 'gastos', 'actividad'].forEach((t) => {
         const el = document.getElementById('card-' + t)
@@ -1591,8 +1732,16 @@
       if (backBtn) backBtn.hidden = currentTab === 'home'
     }
 
-    function switchTab(tab) {
+    function switchTab(tab, { fromHistory = false } = {}) {
+      const leavingActivity = currentTab === 'actividad'
+      if (!fromHistory && tab !== currentTab) history.pushState({ tab }, '', TAB_PATHS[tab] || '/')
       currentTab = tab
+      // Al entrar o salir de Actividad se marca todo como visto (también lo
+      // que llegó mientras se estaba mirando).
+      if ((tab === 'actividad' || leavingActivity) && DATA && DATA.unread) {
+        DATA.unread = 0
+        api('/activity/seen', { method: 'POST' }).catch(() => {})
+      }
       renderBadges()
       renderView()
       if (tab !== 'home') document.getElementById('viewContainer').scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -1601,6 +1750,24 @@
     function goHome() {
       switchTab('home')
     }
+
+    // Ventanas abiertas, de la más alta a la más baja: Atrás y Escape cierran
+    // primero la de arriba en vez de cambiar de pantalla.
+    function closeTopOverlay() {
+      if (!$('#modalOverlay').classList.contains('hidden')) { closeModal(); return true }
+      if (!$('#settingsOverlay').classList.contains('hidden')) { closeSettings(); return true }
+      return false
+    }
+    window.addEventListener('popstate', () => {
+      if (!DATA) return
+      if (closeTopOverlay()) {
+        // Se deshace el paso atrás: la persona sigue en la misma pantalla.
+        history.pushState({ tab: currentTab }, '', TAB_PATHS[currentTab] || '/')
+        return
+      }
+      switchTab(tabFromPath(location.pathname), { fromHistory: true })
+    })
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && DATA) closeTopOverlay() })
 
     function renderView() {
       const navGrid = document.getElementById('navCards')
@@ -1730,7 +1897,8 @@
                         </span>
                       </span>
                     </button>
-                    <button onclick="event.stopPropagation(); removeShopping('${i.id}')" class="item-remove" aria-label="Eliminar ${esc(i.name)}">×</button>
+                    <button onclick="event.stopPropagation(); openEditShopping('${i.id}')" class="task-edit" aria-label="Editar ${esc(i.name)}">✎</button>
+                    ${canRemoveItem(i) ? `<button onclick="event.stopPropagation(); removeShopping('${i.id}')" class="item-remove" aria-label="Eliminar ${esc(i.name)}">×</button>` : ''}
                   </div>
                 `).join('')}
               </div>
@@ -1738,7 +1906,10 @@
           </div>
           ${done.length > 0 ? `
             <div class="bought-box">
-              <p class="section-label">Comprado recientemente</p>
+              <div class="bought-head">
+                <p class="section-label">Comprado recientemente</p>
+                <button onclick="clearBought()" class="link-btn">Vaciar comprados</button>
+              </div>
               ${done.map((i) => `
                 <button onclick="undoShopping('${i.id}')" class="bought-row" aria-label="Deshacer compra de ${esc(i.name)}">
                   <span class="bought-check" aria-hidden="true">✓</span>
@@ -1753,6 +1924,8 @@
         </section>
       `
     }
+
+    function canRemoveItem(item) { return DATA.me.role === 'admin' || item.addedBy === DATA.me.id }
 
     function availableSuggestions() {
       const pendingNames = new Set(DATA.shopping.filter((i) => i.status === 'pending').map((i) => i.name.toLowerCase()))
@@ -1920,12 +2093,71 @@
     }
 
     async function toggleShopping(id) {
-      try { await api('/shopping/' + id + '/buy', { method: 'POST' }); await loadData() } catch (err) { toast(err.message, 'error') }
+      const item = DATA.shopping.find((x) => x.id === id)
+      try {
+        await api('/shopping/' + id + '/buy', { method: 'POST' })
+        await loadData()
+        toast(`«${item ? item.name : 'Producto'}» comprado`, 'ok', { label: 'Deshacer', run: () => undoShopping(id) })
+      } catch (err) { toast(err.message, 'error') }
     }
     async function undoShopping(id) {
       try { await api('/shopping/' + id + '/undo', { method: 'POST' }); await loadData() } catch (err) { toast(err.message, 'error') }
     }
+    async function clearBought() {
+      const n = DATA.shopping.filter((i) => i.status === 'bought').length
+      if (!confirm(`¿Quitar ${n} producto(s) comprado(s) de la lista?`)) return
+      try {
+        await api('/shopping/clear-bought', { method: 'POST' })
+        await loadData()
+        toast('Lista de comprados vaciada.', 'ok')
+      } catch (err) { toast(err.message, 'error') }
+    }
+
+    let editingItemId = null
+    function openEditShopping(id) {
+      const item = DATA.shopping.find((x) => x.id === id)
+      if (!item) return
+      editingItemId = id
+      $('#modalBody').innerHTML = `
+        <form onsubmit="event.preventDefault(); submitEditShopping()">
+          <label class="field"><span>Producto</span><input id="editItemName" type="text" maxlength="90" value="${esc(item.name)}" /></label>
+          <div class="field-row">
+            <label class="field"><span>Cantidad</span><input id="editItemQty" type="text" maxlength="30" value="${esc(item.quantity || '')}" placeholder="Ej. 2 L" /></label>
+            <label class="field"><span>Categoría</span>
+              <select id="editItemCat">${Object.entries(SHOP_LABEL).map(([k, v]) => `<option value="${k}" ${item.category === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+            </label>
+          </div>
+          <label class="field"><span>Tiendas (separadas por comas)</span><input id="editItemStores" type="text" value="${esc(itemStores(item).join(', '))}" placeholder="Ej. Mercadona, Día" /></label>
+          <label class="field"><span>Nota</span><input id="editItemNote" type="text" maxlength="160" value="${esc(item.note || '')}" /></label>
+          <label class="check-line"><input id="editItemUrgent" type="checkbox" ${item.priority ? 'checked' : ''} /> Urgente</label>
+          <div class="form-actions"><button type="submit" class="btn-dark">Guardar cambios</button></div>
+        </form>
+      `
+      openModal('Editar producto')
+    }
+
+    async function submitEditShopping() {
+      const name = $('#editItemName').value.trim()
+      if (!name) return toast('Escribe el nombre del producto.', 'error')
+      const body = {
+        name,
+        quantity: $('#editItemQty').value.trim(),
+        category: $('#editItemCat').value,
+        stores: $('#editItemStores').value.split(',').map((x) => x.trim()).filter(Boolean),
+        note: $('#editItemNote').value.trim(),
+        priority: $('#editItemUrgent').checked,
+      }
+      try {
+        await api('/shopping/' + editingItemId, { method: 'PATCH', body })
+        closeModal()
+        await loadData()
+        toast('Producto actualizado.', 'ok')
+      } catch (err) { toast(err.message, 'error') }
+    }
+
     async function removeShopping(id) {
+      const item = DATA.shopping.find((x) => x.id === id)
+      if (!confirm(`¿Quitar «${item ? item.name : 'este producto'}» de la lista?`)) return
       try { await api('/shopping/' + id, { method: 'DELETE' }); await loadData() } catch (err) { toast(err.message, 'error') }
     }
 
@@ -1989,7 +2221,7 @@
               </span>
             </span>
           </button>
-          <button onclick="event.stopPropagation(); openEditTask('${t.id}')" class="task-edit" aria-label="Editar ${esc(t.title)}">✎</button>
+          ${t.canManage ? `<button onclick="event.stopPropagation(); openEditTask('${t.id}')" class="task-edit" aria-label="Editar ${esc(t.title)}">✎</button>` : ''}
         </div>
       `
     }
@@ -1997,15 +2229,23 @@
     function handleTaskTap(id) {
       const t = DATA.tasks.find((x) => x.id === id)
       if (!t) return
-      if (t.isDone) return undoTask(id)
+      if (t.isDone) {
+        if (DATA.me.role !== 'admin' && t.completedBy !== DATA.me.id) {
+          return toast('Solo quien la completó puede reabrirla.', 'error')
+        }
+        if (!confirm(`¿Marcar «${t.title}» como pendiente otra vez?`)) return
+        return undoTask(id)
+      }
       if (t.allowNotes) return openCompletionModal(id)
       return completeTaskNow(id, '')
     }
 
     async function completeTaskNow(id, note) {
+      const t = DATA.tasks.find((x) => x.id === id)
       try {
         await api('/tasks/' + id + '/complete', { method: 'POST', body: { note: note || '' } })
         await loadData()
+        toast(`«${t ? t.title : 'Tarea'}» hecha`, 'ok', { label: 'Deshacer', run: () => undoTask(id) })
       } catch (err) { toast(err.message, 'error') }
     }
 
@@ -2069,7 +2309,7 @@
       const list = DATA.expenses
       return `
         <section aria-labelledby="expensesTitle">
-          <div class="panel-head" style="padding-inline: 0.25rem;">
+          <div class="panel-head">
             <h2 class="panel-title" id="expensesTitle">Facturas y Gastos Divididos</h2>
             <span class="panel-hint">Usa el botón ＋</span>
           </div>
@@ -2095,10 +2335,12 @@
             </div>
             <div class="expense-right">
               <p class="expense-total">${money(exp.total)}</p>
-              <div class="expense-actions">
-                <button onclick="openExpenseModal('${exp.id}')" class="mini-btn">✎ Editar</button>
-                <button onclick="removeExpense('${exp.id}')" class="mini-btn is-danger">✕</button>
-              </div>
+              ${exp.canManage ? `
+                <div class="expense-actions">
+                  <button onclick="openExpenseModal('${exp.id}')" class="mini-btn">✎ Editar</button>
+                  <button onclick="removeExpense('${exp.id}')" class="mini-btn is-danger" aria-label="Eliminar ${esc(exp.title)}">✕</button>
+                </div>
+              ` : ''}
             </div>
           </div>
 
@@ -2122,7 +2364,7 @@
             `
           }).join('')}
 
-          ${exp.recurring ? `
+          ${exp.recurring && exp.canManage ? `
             <div class="cycle-bar">
               <span>¿Llegó el recibo del nuevo periodo?</span>
               <button onclick="renewExpenseCycle('${exp.id}')" class="cycle-btn">↻ Nuevo ciclo / mes</button>
@@ -2136,7 +2378,17 @@
       try { await api('/expenses/' + expId + '/paid', { method: 'POST', body: { memberId, paid } }); await loadData() } catch (err) { toast(err.message, 'error') }
     }
     async function renewExpenseCycle(expId) {
-      try { await api('/expenses/' + expId + '/cycle', { method: 'POST' }); await loadData(); toast('Nuevo ciclo iniciado.', 'ok') } catch (err) { toast(err.message, 'error') }
+      const exp = DATA.expenses.find((x) => x.id === expId)
+      const label = prompt(
+        `Se pondrán todas las partes de «${exp ? exp.title : 'este gasto'}» como pendientes. Lo pagado queda guardado en Actividad.\n\nNombre del nuevo periodo (opcional):`,
+        exp && exp.cycleLabel ? exp.cycleLabel : '',
+      )
+      if (label === null) return
+      try {
+        await api('/expenses/' + expId + '/cycle', { method: 'POST', body: { cycleLabel: label.trim() } })
+        await loadData()
+        toast('Nuevo periodo iniciado.', 'ok')
+      } catch (err) { toast(err.message, 'error') }
     }
     async function removeExpense(expId) {
       if (!confirm('¿Eliminar este gasto?')) return
@@ -2465,7 +2717,7 @@
           </div>
           <div>
             <p class="field" style="margin-bottom:0.4rem;"><span>¿Quiénes participan?</span></p>
-            ${DATA.members.map((m) => {
+            ${[...DATA.members, ...(DATA.formerMembers || []).filter((m) => d.splits.some((s) => s.memberId === m.id))].map((m) => {
               const sp = d.splits.find((s) => s.memberId === m.id)
               const on = !!sp
               const euros = on ? (d.splitMode === 'percent' ? (d.total * sp.value) / 100 : sp.value) : 0

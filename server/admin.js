@@ -88,13 +88,34 @@ const HOUSEHOLD_SELECT = `
   FROM households h
 `
 
+// En producción no se permite entrar con la contraseña por defecto.
+const DEFAULT_PASSWORD_BLOCKED = process.env.NODE_ENV === 'production' && PASSWORD === 'admin'
+
+// Freno a ataques de fuerza bruta: 10 fallos desde la misma IP la bloquean 15 min.
+// shortcut: contador en memoria; pasar a la base de datos si hay varias instancias.
+const adminFails = new Map()
+
 export function registerAdminRoutes(app) {
   app.post('/api/admin/login', (req, res) => {
+    if (DEFAULT_PASSWORD_BLOCKED) {
+      return res.status(503).json({
+        error: 'El panel de superadmin está desactivado: define SUPERADMIN_PASSWORD (distinta de «admin») y reinicia.',
+      })
+    }
+    const ip = req.ip || 'desconocida'
+    const entry = adminFails.get(ip)
+    if (entry && entry.until > Date.now()) {
+      return res.status(429).json({ error: 'Demasiados intentos. Espera unos minutos.' })
+    }
     const user = String(req.body?.user || '').trim()
     const password = String(req.body?.password || '')
     if (user !== USER || password !== PASSWORD) {
+      const next = { count: (entry?.until > Date.now() ? 0 : entry?.count || 0) + 1, until: 0 }
+      if (next.count >= 10) next.until = Date.now() + 15 * 60_000
+      adminFails.set(ip, next)
       return res.status(401).json({ error: 'Credenciales de superadmin incorrectas.' })
     }
+    adminFails.delete(ip)
     res.json({ token: sign({ role: 'superadmin', exp: Date.now() + 12 * 3600_000 }) })
   })
 

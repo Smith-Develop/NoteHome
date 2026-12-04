@@ -82,8 +82,11 @@ function publicMember(row) {
 const SESSION_TTL_MS = 180 * 24 * 3600_000
 const sessionCutoff = () => new Date(Date.now() - SESSION_TTL_MS).toISOString()
 
+// Limpieza diaria: sesiones caducadas y actividad de hace más de un año
+// (el historial crece sin parar y cada carga lo recorre).
 function purgeExpiredSessions() {
   db.prepare('DELETE FROM sessions WHERE created_at < ?').run(sessionCutoff())
+  db.prepare('DELETE FROM activity WHERE created_at < ?').run(new Date(Date.now() - 365 * 24 * 3600_000).toISOString())
 }
 purgeExpiredSessions()
 setInterval(purgeExpiredSessions, 24 * 3600_000).unref()
@@ -322,7 +325,8 @@ function expenseRecipients(expense, session, { excludeSelf = true } = {}) {
 
 function bootstrap(req) {
   const session = req.session
-  const members = householdMembers(session.household_id)
+  // Incluye a quien ya no está en casa: se separa más abajo en formerMembers.
+  const members = householdMembers(session.household_id, { activeOnly: false })
   const memberById = new Map(members.map((m) => [m.id, m]))
 
   const taskRows = db
@@ -384,7 +388,7 @@ function bootstrap(req) {
     .prepare(
       `SELECT a.*, m.name AS member_name, m.color AS member_color, m.avatar AS member_avatar, m.active AS member_active
        FROM activity a LEFT JOIN members m ON m.id = a.member_id
-       WHERE a.household_id = ? ORDER BY a.created_at DESC`,
+       WHERE a.household_id = ? ORDER BY a.created_at DESC LIMIT 400`,
     )
     .all(session.household_id)
     .filter((entry) => activityIsVisible(session, entry))
@@ -409,7 +413,7 @@ function bootstrap(req) {
   startOfToday.setHours(0, 0, 0, 0)
   const repeatCompletions = db
     .prepare(
-      `SELECT c.id AS completion_id, c.note, c.completed_at AS completion_at,
+      `SELECT c.id AS completion_id, c.member_id, c.note, c.completed_at AS completion_at,
               t.id AS task_id, t.title, t.visibility,
               m.name AS member_name, m.color AS member_color, m.avatar AS member_avatar
        FROM completions c
@@ -1020,12 +1024,23 @@ function readStores(body, fallbackStore = '') {
   return unique
 }
 
+// Nombres pendientes en minúsculas. Se compara en JavaScript porque lower()
+// de SQLite no convierte letras con tilde ni la ñ («PAÑALES» ≠ «pañales»).
+const nameKey = (name) => String(name).toLocaleLowerCase('es')
+function pendingNameKeys(householdId, exceptId = null) {
+  return new Set(
+    db
+      .prepare("SELECT id, name FROM shopping_items WHERE household_id = ? AND status = 'pending'")
+      .all(householdId)
+      .filter((row) => row.id !== exceptId)
+      .map((row) => nameKey(row.name)),
+  )
+}
+
 app.post('/api/shopping', auth, (req, res) => {
   const name = clean(req.body.name, 90)
   if (!name) return res.status(400).json({ error: '¿Qué hay que comprar?' })
-  const already = db
-    .prepare("SELECT 1 FROM shopping_items WHERE household_id = ? AND status = 'pending' AND lower(name) = lower(?)")
-    .get(req.household.id, name)
+  const already = pendingNameKeys(req.household.id).has(nameKey(name))
   if (already) return res.status(409).json({ error: `«${name}» ya está en la lista.` })
   const quantity = clean(req.body.quantity, 30)
   const category = SHOP_CATEGORIES.has(req.body.category) ? req.body.category : 'otros'
@@ -1066,7 +1081,7 @@ app.post('/api/shopping/bulk', auth, (req, res) => {
   for (const entry of raw) {
     const source = typeof entry === 'string' ? { name: entry } : entry || {}
     const name = clean(source.name, 90)
-    const key = name.toLowerCase()
+    const key = nameKey(name)
     if (!name || seen.has(key)) continue
     seen.add(key)
     const stores = readStores(source, clean(source.store, 60))
@@ -1082,13 +1097,8 @@ app.post('/api/shopping/bulk', auth, (req, res) => {
   if (!items.length) return res.status(400).json({ error: 'Escribe al menos un producto.' })
 
   // Evita duplicados con lo que ya está pendiente en la lista.
-  const pendingNames = new Set(
-    db
-      .prepare("SELECT lower(name) AS name FROM shopping_items WHERE household_id = ? AND status = 'pending'")
-      .all(req.household.id)
-      .map((row) => row.name),
-  )
-  const newItems = items.filter((item) => !pendingNames.has(item.name.toLowerCase()))
+  const pendingNames = pendingNameKeys(req.household.id)
+  const newItems = items.filter((item) => !pendingNames.has(nameKey(item.name)))
   if (!newItems.length) {
     return res.status(409).json({ error: 'Esos productos ya están en la lista.' })
   }
@@ -1129,6 +1139,9 @@ app.patch('/api/shopping/:id', auth, (req, res) => {
     .get(req.params.id, req.household.id)
   if (!item) return res.status(404).json({ error: 'Ese producto ya no está en la lista.' })
   const name = clean(req.body.name, 90) || item.name
+  if (item.status === 'pending' && nameKey(name) !== nameKey(item.name) && pendingNameKeys(req.household.id, item.id).has(nameKey(name))) {
+    return res.status(409).json({ error: `«${name}» ya está en la lista.` })
+  }
   const quantity = req.body.quantity !== undefined ? clean(req.body.quantity, 30) : item.quantity
   const category = SHOP_CATEGORIES.has(req.body.category) ? req.body.category : item.category
   let stores
@@ -1271,12 +1284,14 @@ function validateExpenseSplit(input) {
 
 function persistExpense(input, householdId, createdBy, existingId = null) {
   const activeIds = new Set(householdMembers(householdId).map((m) => m.id))
-  const splits = input.splits.filter((split) => activeIds.has(split.memberId))
   const id = existingId || uid()
   // Al editar, quien sigue participando conserva su estado de pago.
   const previousPaid = new Map(
     existingId ? expenseSplitRows(existingId).map((row) => [row.member_id, { paid: row.paid, paidAt: row.paid_at }]) : [],
   )
+  // Alguien que ya no vive en casa conserva su parte en los gastos donde ya
+  // estaba (si no, el reparto dejaría de sumar el total).
+  const splits = input.splits.filter((split) => activeIds.has(split.memberId) || previousPaid.has(split.memberId))
   if (existingId) {
     db.prepare(
       `UPDATE expenses SET title=?, total=?, recurring=?, cycle_label=?, split_mode=?, visibility=?, archived=0 WHERE id=?`,
@@ -1439,13 +1454,32 @@ app.post('/api/expenses/:id/cycle', auth, (req, res) => {
   }
   if (!expense.recurring) return res.status(400).json({ error: 'Solo los gastos recurrentes tienen ciclos.' })
 
+  // Antes de reiniciar, se deja constancia en Actividad de cómo quedó el
+  // periodo que se cierra (quién pagó y quién no).
+  const names = new Map(
+    db.prepare('SELECT id, name FROM members WHERE household_id = ?').all(req.household.id).map((m) => [m.id, m.name]),
+  )
+  const splits = expenseSplitRows(expense.id)
+  const paidNames = splits.filter((s) => s.paid).map((s) => names.get(s.member_id) || 'alguien')
+  const pendingNames = splits.filter((s) => !s.paid).map((s) => names.get(s.member_id) || 'alguien')
+  const summary = [
+    expense.cycle_label ? `${expense.cycle_label}:` : '',
+    paidNames.length ? `pagaron ${paidNames.join(', ')}` : 'nadie pagó',
+    pendingNames.length ? `· quedó pendiente ${pendingNames.join(', ')}` : '· todo pagado',
+  ]
+    .filter(Boolean)
+    .join(' ')
+  const newLabel = clean(req.body?.cycleLabel, 60) || expense.cycle_label
+
   db.prepare('UPDATE expense_splits SET paid = 0, paid_at = NULL WHERE expense_id = ?').run(expense.id)
+  db.prepare('UPDATE expenses SET cycle_label = ? WHERE id = ?').run(newLabel, expense.id)
   logActivity({
     householdId: req.household.id,
     memberId: req.session.id,
     type: 'expense_cycle',
     entityId: expense.id,
-    title: `inició un nuevo ciclo de «${expense.title}»`,
+    title: `cerró el periodo de «${expense.title}» y abrió ${newLabel ? `«${newLabel}»` : 'uno nuevo'}`,
+    detail: summary,
   })
   const recipients = expenseRecipients(expense, req.session)
   notifyHouseholdMembers(recipients, {
@@ -1574,6 +1608,10 @@ app.delete('/api/members/:id', auth, adminOnly, (req, res) => {
     if (admins <= 1) return res.status(400).json({ error: 'El hogar necesita al menos un administrador.' })
   }
   db.prepare('UPDATE members SET active = 0 WHERE id = ?').run(target.id)
+  // Sus tareas asignadas vuelven a ser de toda la casa. Sus partes en gastos
+  // se conservan para que los repartos sigan cuadrando.
+  db.prepare('UPDATE tasks SET assigned_to = NULL WHERE assigned_to = ? AND household_id = ?').run(target.id, req.household.id)
+  db.prepare('DELETE FROM task_members WHERE member_id = ?').run(target.id)
   db.prepare('DELETE FROM push_subscriptions WHERE member_id = ?').run(target.id)
   db.prepare('DELETE FROM sessions WHERE member_id = ?').run(target.id)
   logActivity({
@@ -1671,4 +1709,8 @@ app.listen(PORT, HOST, () => {
   if (!process.env.SUPERADMIN_PASSWORD) {
     console.warn('    ⚠️  SUPERADMIN_PASSWORD sin configurar: usando credenciales por defecto (admin / admin). Cámbialas en producción.')
   }
+  if (process.env.NODE_ENV === 'production' && superAdminCredentials.password === 'admin') {
+    console.warn('    ⚠️  Panel superadmin desactivado: la contraseña es «admin». Define SUPERADMIN_PASSWORD.')
+  }
+  console.log(`    Zona horaria: ${Intl.DateTimeFormat().resolvedOptions().timeZone} (cámbiala con TZ)`)
 })
