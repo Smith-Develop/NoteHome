@@ -215,3 +215,74 @@ test('recordatorios: preferencias y vista previa', async () => {
   // Sin notificaciones activadas en este dispositivo, la prueba avisa en vez de fallar en silencio.
   assert.equal((await call('/reminders/test', { method: 'POST', token })).status, 409)
 })
+
+test('balance: quién pagó, deudas compensadas y saldar', async () => {
+  const papa = (await login('m_papa')).data.token
+  // Andrés paga 30 € a medias con Elena; Elena paga 10 € a medias con Andrés.
+  const a = await call('/expenses', { method: 'POST', token: papa, body: { title: 'Cena', total: 30, splitMode: 'percent', paidBy: 'm_papa', splits: [{ memberId: 'm_papa', value: 50 }, { memberId: 'm_abuela', value: 50 }] } })
+  assert.equal(a.status, 201)
+  const b = await call('/expenses', { method: 'POST', token: papa, body: { title: 'Pan', total: 10, splitMode: 'percent', paidBy: 'm_abuela', splits: [{ memberId: 'm_papa', value: 50 }, { memberId: 'm_abuela', value: 50 }] } })
+  assert.equal(b.status, 201)
+  let boot = (await call('/bootstrap', { token: papa })).data
+  const pair = boot.balance.find((d) => (d.from === 'm_abuela' && d.to === 'm_papa'))
+  assert.equal(pair.amount, 10) // 15 − 5
+  const cena = boot.expenses.find((e) => e.id === a.data.id)
+  assert.equal(cena.paidBy, 'm_papa')
+  assert.equal(cena.splits.find((s) => s.memberId === 'm_papa').paid, true, 'la parte de quien pagó cuenta como pagada')
+
+  const settled = await call('/balance/settle', { method: 'POST', token: papa, body: { from: 'm_abuela', to: 'm_papa' } })
+  assert.equal(settled.status, 200)
+  assert.equal(settled.data.amount, 10)
+  boot = (await call('/bootstrap', { token: papa })).data
+  assert.ok(!boot.balance.some((d) => [d.from, d.to].includes('m_abuela') && [d.from, d.to].includes('m_papa')))
+
+  // Deshacer deja las partes como estaban.
+  await call('/balance/unsettle', { method: 'POST', token: papa, body: { items: settled.data.items } })
+  boot = (await call('/bootstrap', { token: papa })).data
+  assert.equal(boot.balance.find((d) => d.from === 'm_abuela' && d.to === 'm_papa').amount, 10)
+
+  // Alguien ajeno a la pareja (y sin ser admin) no puede saldarla.
+  const sofia = (await login('m_sofia')).data.token
+  assert.equal((await call('/balance/settle', { method: 'POST', token: sofia, body: { from: 'm_abuela', to: 'm_papa' } })).status, 403)
+})
+
+test('agenda: crear, ver y borrar; el de hoy sale en el recordatorio', async () => {
+  const papa = (await login('m_papa')).data.token
+  const today = (await call('/bootstrap', { token: papa })).data.today
+  const ev = await call('/events', { method: 'POST', token: papa, body: { title: 'Reunión del cole', date: today, time: '18:30' } })
+  assert.equal(ev.status, 201)
+  assert.equal((await call('/events', { method: 'POST', token: papa, body: { title: '', date: today } })).status, 400)
+  const preview = (await call('/reminders/preview', { token: papa })).data
+  assert.match(preview.morning.body, /18:30 Reunión del cole/)
+  const sofia = (await login('m_sofia')).data.token
+  assert.equal((await call('/events/' + ev.data.id, { method: 'DELETE', token: sofia })).status, 403)
+  assert.equal((await call('/events/' + ev.data.id, { method: 'DELETE', token: papa })).status, 200)
+})
+
+test('turnos: al completar pasa a la siguiente persona y deshacer lo devuelve', async () => {
+  const papa = (await login('m_papa')).data.token
+  const created = await call('/tasks', { method: 'POST', token: papa, body: { title: 'Sacar al perro', recurrence: 'daily', rotation: ['m_papa', 'm_mama', 'm_sofia'] } })
+  const find = async () => (await call('/bootstrap', { token: papa })).data.tasks.find((t) => t.id === created.data.id)
+  assert.equal((await find()).assignedTo, 'm_papa')
+  await call(`/tasks/${created.data.id}/complete`, { method: 'POST', token: papa, body: {} })
+  assert.equal((await find()).assignedTo, 'm_mama')
+  await call(`/tasks/${created.data.id}/undo`, { method: 'POST', token: papa })
+  assert.equal((await find()).assignedTo, 'm_papa')
+})
+
+test('menú: guardar un plato y pasar sus ingredientes a la compra', async () => {
+  const papa = (await login('m_papa')).data.token
+  const today = (await call('/bootstrap', { token: papa })).data.today
+  assert.equal((await call('/meals', { method: 'PUT', token: papa, body: { date: today, slot: 'cena', title: 'Tortilla', ingredients: ['6 huevos', 'patatas', 'cebolla'] } })).status, 200)
+  const meal = (await call('/bootstrap', { token: papa })).data.meals.find((m) => m.date === today && m.slot === 'cena')
+  assert.equal(meal.title, 'Tortilla')
+  const sent = await call('/meals/to-shopping', { method: 'POST', token: papa, body: { ids: [meal.id] } })
+  assert.equal(sent.data.count, 3)
+  const shop = (await call('/bootstrap', { token: papa })).data.shopping
+  const huevos = shop.find((i) => i.name === 'Huevos')
+  assert.equal(huevos.qty, 6)
+  assert.equal(huevos.category, 'lacteos')
+  // Repetirlo no duplica lo que ya está en la lista.
+  assert.equal((await call('/meals/to-shopping', { method: 'POST', token: papa, body: { ids: [meal.id] } })).data.count, 0)
+  assert.equal((await call('/meals', { method: 'PUT', token: papa, body: { date: today, slot: 'cena', title: '' } })).data.removed, true)
+})

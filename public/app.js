@@ -7,6 +7,23 @@ const $ = (s) => document.querySelector(s)
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 // Importes en formato español: 1.234,50 €
 const money = (n) => (Number(n) || 0).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €'
+// ---- tema: oscuro (por defecto), claro o automático según el móvil ----
+const THEME_KEY = 'notehome.theme'
+const lightQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null
+function themeChoice() { try { return localStorage.getItem(THEME_KEY) || 'dark' } catch { return 'dark' } }
+function applyTheme() {
+  const choice = themeChoice()
+  const light = choice === 'light' || (choice === 'auto' && Boolean(lightQuery?.matches))
+  document.documentElement.classList.toggle('theme-light', light)
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', light ? '#f5f4fb' : '#1e1d3b')
+}
+function setTheme(choice) {
+  try { localStorage.setItem(THEME_KEY, choice) } catch { /* sin almacenamiento */ }
+  applyTheme()
+}
+lightQuery?.addEventListener?.('change', applyTheme)
+applyTheme()
+
 const money0 = (n) => Math.round(Number(n) || 0).toLocaleString('es-ES') + ' €'
 
 function initials(name) {
@@ -403,7 +420,7 @@ function pickMember(id) { const m = auth.members.find((x) => x.id === id); if (!
 function renderAuthPin() {
   const m = auth.selected
   const creating = auth.mode !== 'login'
-  $('#authPinHead').innerHTML = `<div style="display:flex;flex-direction:column;align-items:center;gap:0.5rem;margin-bottom:0.4rem;">${avatar(m, 64)}<p style="font-weight:800;color:#fff;font-size:1.05rem;">${creating ? `Hola, ${esc(m.name)}` : esc(m.name)}</p></div>`
+  $('#authPinHead').innerHTML = `<div style="display:flex;flex-direction:column;align-items:center;gap:0.5rem;margin-bottom:0.4rem;">${avatar(m, 64)}<p style="font-weight:800;color:var(--ink);font-size:1.05rem;">${creating ? `Hola, ${esc(m.name)}` : esc(m.name)}</p></div>`
   $('#pinHint').textContent = auth.mode === 'new'
     ? 'Es tu primera vez: crea tu propio PIN de 4 dígitos.'
     : auth.mode === 'confirm' ? 'Repite tu nuevo PIN para confirmarlo.' : 'Escribe tu PIN de 4 dígitos'
@@ -2646,6 +2663,14 @@ function renderSettings() {
       </div>
       <div id="reminderPreview" class="reminder-preview"></div>
       <button onclick="testReminder()" class="btn-ghost" style="margin-top:0.5rem;">Probar ahora en este móvil</button>
+    </div>
+
+    <div class="settings-section">
+      <p class="panel-title">🎨 Tema</p>
+      <div class="seg-control" style="grid-template-columns:repeat(3,1fr);" role="radiogroup" aria-label="Tema de la app">
+        ${[['dark', '🌙 Oscuro'], ['light', '☀️ Claro'], ['auto', '📱 Automático']].map(([k, v]) => `<button type="button" role="radio" aria-checked="${themeChoice() === k}" class="seg-btn ${themeChoice() === k ? 'is-active' : ''}" onclick="setTheme('${k}'); renderSettings(); loadReminderPreview()">${v}</button>`).join('')}
+      </div>
+      <p class="hint" style="margin:0.4rem 0 0;">«Automático» sigue el modo claro u oscuro del móvil. Se guarda en este dispositivo.</p>
     </div>
 
     <div class="panel">

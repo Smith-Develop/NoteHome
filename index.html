@@ -7,7 +7,14 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
-  <meta name="theme-color" content="#0F172A" />
+  <meta name="theme-color" content="#1e1d3b" />
+  <!-- Tema antes de pintar (evita un destello oscuro con el tema claro). El resto está en app.js. -->
+  <script>
+    try {
+      var t = localStorage.getItem('notehome.theme') || 'dark'
+      if (t === 'light' || (t === 'auto' && window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches)) document.documentElement.classList.add('theme-light')
+    } catch (e) {}
+  </script>
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <link rel="stylesheet" href="/tailwind.css" />
@@ -81,7 +88,7 @@
 
       <!-- paso: sin conexión (la sesión se conserva) -->
       <div id="authOffline" class="auth-form hidden">
-        <p style="color:#fff;font-weight:800;font-size:1.05rem;text-align:center;">📡 Sin conexión</p>
+        <p style="color:var(--ink);font-weight:800;font-size:1.05rem;text-align:center;">📡 Sin conexión</p>
         <p style="color:var(--muted);font-size:0.85rem;text-align:center;">No podemos hablar con el servidor. Tu sesión sigue guardada: en cuanto vuelva la conexión, entrarás solo.</p>
         <button onclick="init()" class="btn btn-primary-auth">Reintentar</button>
       </div>
