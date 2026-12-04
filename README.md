@@ -119,18 +119,30 @@ cloudflared tunnel --url http://localhost:3001
 
 ---
 
+## Pruebas
+
+```bash
+npm test
+```
+
+Arrancan el servidor con una base de datos temporal (no tocan `./data`) y comprueban el acceso por PIN, el bloqueo tras fallos, el PIN inicial obligatorio, los repartos de gastos, la lista de la compra, las categorías y las fechas de las tareas que se repiten.
+
 ## Estructura
 
 ```text
 Panel Hogar/
-├─ index.html            ← panel táctil (frontend)
+├─ index.html            ← panel táctil (estructura HTML)
 ├─ admin.html            ← panel de superadmin
 ├─ server/
 │  ├─ index.js           API REST, autenticación, SSE y estáticos
 │  ├─ admin.js           autenticación y API de superadmin
 │  ├─ db.js              esquema SQLite, utilidades y datos de demo
 │  └─ push.js            claves VAPID y envío de notificaciones
-├─ public/               tailwind.css (compilado), iconos, manifest, sw.js
+├─ public/
+│  ├─ app.js             lógica del panel (script clásico)
+│  ├─ styles.css         estilos del panel
+│  └─ …                  tailwind.css (compilado), iconos, manifest, sw.js
+├─ test/                 pruebas (`npm test`): fechas y API con base temporal
 ├─ scripts/build-android.mjs   genera la config. de Bubblewrap
 ├─ Dockerfile            imagen multi-etapa (compila CSS y empaqueta la app)
 ├─ docker-compose.yml    app + base de datos en un solo contenedor

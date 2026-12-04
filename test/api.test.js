@@ -1,0 +1,129 @@
+// Pruebas de la API con el servidor real y una base de datos temporal
+// (la casa de demostración CASA-DEMO, PIN 1234).
+import { test, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+const PORT = 3200 + Math.floor(Math.random() * 500)
+const BASE = `http://127.0.0.1:${PORT}/api`
+let server
+
+async function call(pathname, { method = 'GET', body, token } = {}) {
+  const headers = {}
+  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  if (token) headers.Authorization = 'Bearer ' + token
+  const res = await fetch(BASE + pathname, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined })
+  return { status: res.status, data: await res.json().catch(() => null) }
+}
+
+const login = (memberId, pin = '1234') => call('/auth/login', { method: 'POST', body: { code: 'CASA-DEMO', memberId, pin } })
+
+before(async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'notehome-api-'))
+  server = spawn(process.execPath, ['server/index.js'], {
+    env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: dataDir, TZ: 'Europe/Madrid' },
+    stdio: 'ignore',
+  })
+  for (let i = 0; i < 50; i++) {
+    try {
+      if ((await fetch(BASE + '/health')).ok) return
+    } catch { /* aún arrancando */ }
+    await new Promise((r) => setTimeout(r, 100))
+  }
+  throw new Error('El servidor no arrancó')
+})
+
+after(() => server?.kill())
+
+test('entrar con el PIN correcto y rechazar uno incorrecto', async () => {
+  assert.equal((await login('m_papa')).status, 200)
+  const bad = await login('m_mama', '0000')
+  assert.equal(bad.status, 401)
+})
+
+test('bloquea el perfil tras 5 PIN incorrectos', async () => {
+  for (let i = 0; i < 5; i++) await login('m_abuela', '000' + i)
+  const locked = await login('m_abuela', '1234')
+  assert.equal(locked.status, 429)
+})
+
+test('solo se aceptan PIN de 4 dígitos', async () => {
+  const { data } = await login('m_papa')
+  const res = await call('/me', { method: 'PATCH', token: data.token, body: { pin: '12345', currentPin: '1234' } })
+  assert.equal(res.status, 400)
+})
+
+test('persona nueva: PIN inicial, obligada a crear el suyo', async () => {
+  const admin = (await login('m_papa')).data.token
+  const created = await call('/members', { method: 'POST', token: admin, body: { name: 'Prueba' } })
+  assert.equal(created.status, 201)
+  assert.match(created.data.pin, /^\d{4}$/)
+
+  const first = await login(created.data.id, created.data.pin)
+  assert.equal(first.data.member.mustChangePin, true)
+  const token = first.data.token
+  assert.equal((await call('/shopping', { method: 'POST', token, body: { name: 'Pan' } })).status, 403)
+  assert.equal((await call('/me', { method: 'PATCH', token, body: { pin: created.data.pin } })).status, 400)
+  assert.equal((await call('/me', { method: 'PATCH', token, body: { pin: '4826' } })).status, 200)
+  assert.equal((await call('/shopping', { method: 'POST', token, body: { name: 'Pan de molde' } })).status, 201)
+
+  const reset = await call(`/members/${created.data.id}/reset-pin`, { method: 'POST', token: admin })
+  assert.equal(reset.status, 200)
+  assert.equal((await call('/bootstrap', { token })).status, 401, 'restablecer cierra sus sesiones')
+})
+
+test('editar un gasto conserva quién ya pagó', async () => {
+  const token = (await login('m_papa')).data.token
+  const before = (await call('/bootstrap', { token })).data.expenses.find((e) => e.id === 'e_alquiler')
+  const paidBefore = before.splits.filter((s) => s.paid).map((s) => s.memberId)
+  assert.ok(paidBefore.length > 0)
+  const body = {
+    title: before.title + ' (editado)',
+    total: before.total,
+    recurring: before.recurring,
+    cycleLabel: before.cycleLabel,
+    splitMode: before.splitMode,
+    visibility: before.visibility,
+    splits: before.splits.map((s) => ({ memberId: s.memberId, value: s.value })),
+  }
+  assert.equal((await call('/expenses/e_alquiler', { method: 'PATCH', token, body })).status, 200)
+  const after = (await call('/bootstrap', { token })).data.expenses.find((e) => e.id === 'e_alquiler')
+  assert.deepEqual(after.splits.filter((s) => s.paid).map((s) => s.memberId), paidBefore)
+})
+
+test('el reparto por porcentaje debe sumar 100', async () => {
+  const token = (await login('m_papa')).data.token
+  const res = await call('/expenses', {
+    method: 'POST',
+    token,
+    body: { title: 'Internet', total: 30, splitMode: 'percent', splits: [{ memberId: 'm_papa', value: 60 }, { memberId: 'm_mama', value: 30 }] },
+  })
+  assert.equal(res.status, 400)
+})
+
+test('no permite el mismo producto dos veces, aunque cambien mayúsculas y tildes', async () => {
+  const token = (await login('m_papa')).data.token
+  assert.equal((await call('/shopping', { method: 'POST', token, body: { name: 'Piña' } })).status, 201)
+  assert.equal((await call('/shopping', { method: 'POST', token, body: { name: 'PIÑA' } })).status, 409)
+})
+
+test('categorías y tiendas: solo los admin las cambian', async () => {
+  const admin = (await login('m_papa')).data.token
+  const member = (await login('m_sofia')).data.token
+  assert.equal((await call('/categories', { method: 'POST', token: member, body: { kind: 'shop', label: 'X' } })).status, 403)
+
+  const add = await call('/categories', { method: 'POST', token: admin, body: { kind: 'shop', label: 'Congelados' } })
+  assert.equal(add.status, 201)
+  const boot = (await call('/bootstrap', { token: admin })).data
+  assert.ok(boot.categories.shop.some((c) => c.label === 'Congelados'))
+  const otros = boot.categories.shop.find((c) => c.slug === 'otros')
+  assert.equal((await call('/categories/' + otros.id, { method: 'DELETE', token: admin })).status, 400)
+
+  assert.equal((await call('/stores', { method: 'PATCH', token: admin, body: { from: 'Mercadona', to: 'Merca' } })).status, 200)
+  const after = (await call('/bootstrap', { token: admin })).data
+  assert.ok(after.stores.includes('Merca'))
+  assert.ok(!after.stores.includes('Mercadona'))
+})

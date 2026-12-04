@@ -40,19 +40,46 @@ app.use((req, res, next) => {
 
 /* ---------------- utilidades ---------------- */
 
-const CATEGORIES = new Set(['casa', 'cocina', 'bebe', 'escuela', 'salud', 'mascotas', 'compras', 'otros'])
+// Categorías iniciales de cada hogar. «otros» siempre existe: es donde van
+// las tareas y productos cuando se borra su categoría.
+const DEFAULT_CATEGORIES = {
+  task: [
+    ['casa', 'Casa'], ['cocina', 'Cocina'], ['bebe', 'Bebé'], ['escuela', 'Escuela'],
+    ['salud', 'Salud'], ['mascotas', 'Mascotas'], ['compras', 'Compras'], ['otros', 'Otros'],
+  ],
+  shop: [
+    ['frutas', 'Frutas'], ['verduras', 'Verduras'], ['lacteos', 'Lácteos y huevos'], ['panaderia', 'Panadería'],
+    ['carnes', 'Carnes y pescado'], ['bebe', 'Bebé'], ['limpieza', 'Limpieza'], ['despensa', 'Despensa'], ['otros', 'Otros'],
+  ],
+}
+const CATEGORY_KINDS = new Set(['task', 'shop'])
+
+function ensureCategories(householdId) {
+  const has = db.prepare('SELECT 1 FROM categories WHERE household_id = ? LIMIT 1').get(householdId)
+  if (has) return
+  const insert = db.prepare('INSERT OR IGNORE INTO categories (id, household_id, kind, slug, label, position) VALUES (?, ?, ?, ?, ?, ?)')
+  for (const kind of CATEGORY_KINDS) {
+    DEFAULT_CATEGORIES[kind].forEach(([slug, label], i) => insert.run(uid(), householdId, kind, slug, label, i))
+  }
+}
+
+function householdCategories(householdId, kind) {
+  ensureCategories(householdId)
+  return db
+    .prepare("SELECT id, slug, label FROM categories WHERE household_id = ? AND kind = ? ORDER BY slug = 'otros', position ASC, label ASC")
+    .all(householdId, kind)
+}
+
+function categorySlugs(householdId, kind) {
+  return new Set(householdCategories(householdId, kind).map((c) => c.slug))
+}
+
+// Guarda en el hogar las tiendas que se usan en los productos.
+function rememberStores(householdId, names) {
+  const insert = db.prepare('INSERT OR IGNORE INTO stores (household_id, name) VALUES (?, ?)')
+  for (const name of names) if (name) insert.run(householdId, name)
+}
 const RECURRENCES = new Set(['none', 'daily', 'weekdays', 'weekly', 'monthly', 'custom'])
-const SHOP_CATEGORIES = new Set([
-  'frutas',
-  'verduras',
-  'lacteos',
-  'panaderia',
-  'carnes',
-  'bebe',
-  'limpieza',
-  'despensa',
-  'otros',
-])
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
@@ -378,7 +405,9 @@ function bootstrap(req) {
     .all(session.household_id)
     .map((row) => ({ name: row.name, category: row.category, quantity: row.quantity || '', store: row.store || '' }))
 
-  const storeSet = new Set()
+  const storeSet = new Set(
+    db.prepare('SELECT name FROM stores WHERE household_id = ?').all(session.household_id).map((row) => row.name),
+  )
   for (const item of items) {
     for (const s of item.stores) if (s) storeSet.add(s)
   }
@@ -503,6 +532,10 @@ function bootstrap(req) {
     shopping: items,
     shopSuggestions,
     stores,
+    categories: {
+      task: householdCategories(session.household_id, 'task'),
+      shop: householdCategories(session.household_id, 'shop'),
+    },
     expenses,
     activity,
     repeatCompletions,
@@ -772,10 +805,10 @@ app.post('/api/activity/seen', auth, (req, res) => {
 
 /* ---------------- tareas ---------------- */
 
-function readTaskInput(body, existing = null) {
+function readTaskInput(body, householdId, existing = null) {
   const title = clean(body.title, 120)
   const notes = cleanMultiline(body.notes, 800)
-  const category = CATEGORIES.has(body.category) ? body.category : 'casa'
+  const category = categorySlugs(householdId, 'task').has(body.category) ? body.category : existing?.category || 'otros'
   const visibility = body.visibility === 'selected' ? 'selected' : 'all'
   const recurrence = RECURRENCES.has(body.recurrence) ? body.recurrence : 'none'
   const intervalDays = Math.min(365, Math.max(1, Number(body.intervalDays) || 1))
@@ -798,7 +831,7 @@ function readTaskInput(body, existing = null) {
 }
 
 app.post('/api/tasks', auth, (req, res) => {
-  const input = readTaskInput(req.body)
+  const input = readTaskInput(req.body, req.household.id)
   if (!input.title) return res.status(400).json({ error: 'La tarea necesita un título.' })
   if (input.visibility === 'selected' && req.session.role !== 'admin') {
     return res.status(403).json({ error: 'Solo los administradores pueden crear tareas privadas.' })
@@ -866,7 +899,7 @@ app.patch('/api/tasks/:id', auth, (req, res) => {
   if (req.session.role !== 'admin' && task.created_by !== req.session.id) {
     return res.status(403).json({ error: 'No puedes editar esta tarea.' })
   }
-  const input = readTaskInput(req.body, task)
+  const input = readTaskInput(req.body, req.household.id, task)
   if (!input.title) return res.status(400).json({ error: 'La tarea necesita un título.' })
   if (input.visibility === 'selected' && req.session.role !== 'admin') {
     return res.status(403).json({ error: 'Solo los administradores pueden crear tareas privadas.' })
@@ -1061,7 +1094,7 @@ app.post('/api/shopping', auth, (req, res) => {
   const already = pendingNameKeys(req.household.id).has(nameKey(name))
   if (already) return res.status(409).json({ error: `«${name}» ya está en la lista.` })
   const quantity = clean(req.body.quantity, 30)
-  const category = SHOP_CATEGORIES.has(req.body.category) ? req.body.category : 'otros'
+  const category = categorySlugs(req.household.id, 'shop').has(req.body.category) ? req.body.category : 'otros'
   const stores = readStores(req.body, clean(req.body.store, 60))
   const store = stores[0] || ''
   const note = clean(req.body.note, 160)
@@ -1071,6 +1104,7 @@ app.post('/api/shopping', auth, (req, res) => {
     `INSERT INTO shopping_items (id, household_id, name, quantity, category, store, stores, note, priority, added_by, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(id, req.household.id, name, quantity, category, store, JSON.stringify(stores), note, priority, req.session.id, nowIso())
+  rememberStores(req.household.id, stores)
 
   logActivity({
     householdId: req.household.id,
@@ -1094,6 +1128,7 @@ app.post('/api/shopping', auth, (req, res) => {
 
 app.post('/api/shopping/bulk', auth, (req, res) => {
   const raw = Array.isArray(req.body?.items) ? req.body.items : Array.isArray(req.body?.names) ? req.body.names : []
+  const shopSlugs = categorySlugs(req.household.id, 'shop')
   const seen = new Set()
   const items = []
   for (const entry of raw) {
@@ -1106,7 +1141,7 @@ app.post('/api/shopping/bulk', auth, (req, res) => {
     items.push({
       name,
       quantity: clean(source.quantity, 30),
-      category: SHOP_CATEGORIES.has(source.category) ? source.category : 'otros',
+      category: shopSlugs.has(source.category) ? source.category : 'otros',
       stores,
       store: stores[0] || '',
     })
@@ -1128,6 +1163,7 @@ app.post('/api/shopping/bulk', auth, (req, res) => {
   const now = nowIso()
   for (const item of newItems) {
     insert.run(uid(), req.household.id, item.name, item.quantity, item.category, item.store, JSON.stringify(item.stores), req.session.id, now)
+    rememberStores(req.household.id, item.stores)
   }
 
   const names = newItems.map((item) => item.name)
@@ -1161,7 +1197,7 @@ app.patch('/api/shopping/:id', auth, (req, res) => {
     return res.status(409).json({ error: `«${name}» ya está en la lista.` })
   }
   const quantity = req.body.quantity !== undefined ? clean(req.body.quantity, 30) : item.quantity
-  const category = SHOP_CATEGORIES.has(req.body.category) ? req.body.category : item.category
+  const category = categorySlugs(req.household.id, 'shop').has(req.body.category) ? req.body.category : item.category
   let stores
   let store
   if (req.body.stores !== undefined || req.body.store !== undefined) {
@@ -1188,6 +1224,7 @@ app.patch('/api/shopping/:id', auth, (req, res) => {
     priority,
     item.id,
   )
+  rememberStores(req.household.id, stores)
   broadcast(req.household.id)
   res.json({ ok: true })
 })
@@ -1266,6 +1303,108 @@ app.post('/api/shopping/clear-bought', auth, (req, res) => {
   broadcast(req.household.id)
   res.json({ ok: true, cleared: result.changes })
 })
+
+/* ---------------- categorías y tiendas (solo admin) ---------------- */
+
+app.post('/api/categories', auth, adminOnly, (req, res) => {
+  const kind = String(req.body?.kind || '')
+  const label = clean(req.body?.label, 40)
+  if (!CATEGORY_KINDS.has(kind)) return res.status(400).json({ error: 'Tipo de categoría no válido.' })
+  if (!label) return res.status(400).json({ error: 'Escribe el nombre de la categoría.' })
+  const existing = householdCategories(req.household.id, kind)
+  if (existing.some((c) => c.label.toLocaleLowerCase('es') === label.toLocaleLowerCase('es'))) {
+    return res.status(409).json({ error: `Ya existe la categoría «${label}».` })
+  }
+  const slug = 'c_' + crypto.randomBytes(5).toString('hex')
+  db.prepare('INSERT INTO categories (id, household_id, kind, slug, label, position) VALUES (?, ?, ?, ?, ?, ?)').run(
+    uid(), req.household.id, kind, slug, label, existing.length,
+  )
+  broadcast(req.household.id)
+  res.status(201).json({ ok: true, slug })
+})
+
+app.patch('/api/categories/:id', auth, adminOnly, (req, res) => {
+  const category = db.prepare('SELECT * FROM categories WHERE id = ? AND household_id = ?').get(req.params.id, req.household.id)
+  if (!category) return res.status(404).json({ error: 'Esa categoría ya no existe.' })
+  const label = clean(req.body?.label, 40)
+  if (!label) return res.status(400).json({ error: 'Escribe el nombre de la categoría.' })
+  const duplicate = householdCategories(req.household.id, category.kind).some(
+    (c) => c.id !== category.id && c.label.toLocaleLowerCase('es') === label.toLocaleLowerCase('es'),
+  )
+  if (duplicate) return res.status(409).json({ error: `Ya existe la categoría «${label}».` })
+  db.prepare('UPDATE categories SET label = ? WHERE id = ?').run(label, category.id)
+  broadcast(req.household.id)
+  res.json({ ok: true })
+})
+
+// Al borrar una categoría, sus tareas o productos pasan a «Otros».
+app.delete('/api/categories/:id', auth, adminOnly, (req, res) => {
+  const category = db.prepare('SELECT * FROM categories WHERE id = ? AND household_id = ?').get(req.params.id, req.household.id)
+  if (!category) return res.status(404).json({ error: 'Esa categoría ya no existe.' })
+  if (category.slug === 'otros') return res.status(400).json({ error: '«Otros» no se puede borrar: ahí van las cosas sin categoría.' })
+  const table = category.kind === 'task' ? 'tasks' : 'shopping_items'
+  const moved = db
+    .prepare(`UPDATE ${table} SET category = 'otros' WHERE household_id = ? AND category = ?`)
+    .run(req.household.id, category.slug).changes
+  db.prepare('DELETE FROM categories WHERE id = ?').run(category.id)
+  broadcast(req.household.id)
+  res.json({ ok: true, moved })
+})
+
+function readStoreName(value) {
+  return clean(value, 60)
+}
+
+app.post('/api/stores', auth, adminOnly, (req, res) => {
+  const name = readStoreName(req.body?.name)
+  if (!name) return res.status(400).json({ error: 'Escribe el nombre de la tienda.' })
+  rememberStores(req.household.id, [name])
+  broadcast(req.household.id)
+  res.status(201).json({ ok: true })
+})
+
+// Renombrar una tienda también la cambia en todos los productos que la usan.
+app.patch('/api/stores', auth, adminOnly, (req, res) => {
+  const from = readStoreName(req.body?.from)
+  const to = readStoreName(req.body?.to)
+  if (!from || !to) return res.status(400).json({ error: 'Escribe el nuevo nombre de la tienda.' })
+  const changed = rewriteStores(req.household.id, (list) => [...new Set(list.map((s) => (s === from ? to : s)))])
+  db.prepare('DELETE FROM stores WHERE household_id = ? AND name = ?').run(req.household.id, from)
+  rememberStores(req.household.id, [to])
+  broadcast(req.household.id)
+  res.json({ ok: true, changed })
+})
+
+app.delete('/api/stores', auth, adminOnly, (req, res) => {
+  const name = readStoreName(req.body?.name)
+  if (!name) return res.status(400).json({ error: 'Falta la tienda.' })
+  const changed = rewriteStores(req.household.id, (list) => list.filter((s) => s !== name))
+  db.prepare('DELETE FROM stores WHERE household_id = ? AND name = ?').run(req.household.id, name)
+  broadcast(req.household.id)
+  res.json({ ok: true, changed })
+})
+
+// Aplica un cambio a la lista de tiendas de cada producto del hogar.
+function rewriteStores(householdId, change) {
+  const rows = db.prepare('SELECT id, store, stores FROM shopping_items WHERE household_id = ?').all(householdId)
+  const update = db.prepare('UPDATE shopping_items SET stores = ?, store = ? WHERE id = ?')
+  let changed = 0
+  for (const row of rows) {
+    let list
+    try {
+      list = JSON.parse(row.stores || '[]')
+    } catch {
+      list = []
+    }
+    if (!Array.isArray(list)) list = []
+    if (!list.length && row.store) list = [row.store]
+    const next = change(list)
+    if (JSON.stringify(next) === JSON.stringify(list) && (next[0] || '') === (row.store || '')) continue
+    update.run(JSON.stringify(next), next[0] || '', row.id)
+    changed += 1
+  }
+  return changed
+}
 
 /* ---------------- gastos y facturas ---------------- */
 

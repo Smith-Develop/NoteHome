@@ -1,10 +1,12 @@
 /* NoteHome service worker · shell offline + notificaciones push */
-const VERSION = 'notehome-v2'
+const VERSION = 'notehome-v3'
 const SHELL = [
   '/',
   '/index.html',
   '/manifest.webmanifest',
   '/tailwind.css',
+  '/styles.css',
+  '/app.js',
   '/favicon.svg',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
@@ -51,7 +53,25 @@ self.addEventListener('fetch', (event) => {
     return
   }
 
-  // Estáticos (incluido el CSS): se sirven de la caché y se actualizan detrás.
+  // El código y los estilos de la app van siempre de la red (si hay), para
+  // que tras un despliegue no quede una versión vieja que no encaje con el
+  // servidor. Sin red, se usa la copia guardada.
+  if (['/app.js', '/styles.css', '/tailwind.css'].includes(url.pathname)) {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response.ok) {
+            const copy = response.clone()
+            caches.open(VERSION).then((cache) => cache.put(request, copy))
+          }
+          return response
+        })
+        .catch(() => caches.match(request)),
+    )
+    return
+  }
+
+  // Resto de estáticos: se sirven de la caché y se actualizan detrás.
   if (
     url.pathname.startsWith('/assets/') ||
     url.pathname.startsWith('/icons/') ||

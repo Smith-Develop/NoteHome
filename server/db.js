@@ -134,6 +134,24 @@ CREATE TABLE IF NOT EXISTS expense_splits (
   PRIMARY KEY (expense_id, member_id)
 );
 
+-- Categorías propias de cada hogar (tareas y compras), editables por los admins.
+CREATE TABLE IF NOT EXISTS categories (
+  id TEXT PRIMARY KEY,
+  household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  slug TEXT NOT NULL,
+  label TEXT NOT NULL,
+  position INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (household_id, kind, slug)
+);
+
+-- Tiendas guardadas del hogar (no desaparecen al vaciar la lista).
+CREATE TABLE IF NOT EXISTS stores (
+  household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  PRIMARY KEY (household_id, name)
+);
+
 CREATE INDEX IF NOT EXISTS idx_tasks_household ON tasks(household_id);
 CREATE INDEX IF NOT EXISTS idx_activity_household ON activity(household_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_shopping_household ON shopping_items(household_id);
