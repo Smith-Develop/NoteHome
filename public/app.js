@@ -138,9 +138,10 @@ let TOKEN = localStorage.getItem(TOKEN_KEY)
 let DATA = null
 // Cada pantalla tiene su dirección (/compras, /tareas…): así funcionan el
 // botón Atrás del móvil y los enlaces de las notificaciones.
-const TAB_PATHS = { home: '/', compras: '/compras', tareas: '/tareas', gastos: '/gastos', agenda: '/agenda', actividad: '/actividad' }
+// El panel vive en /inicio; «/» es la web pública (server/site.js).
+const TAB_PATHS = { home: '/inicio', compras: '/compras', tareas: '/tareas', gastos: '/gastos', agenda: '/agenda', actividad: '/actividad' }
 function tabFromPath(path) {
-  return Object.keys(TAB_PATHS).find((tab) => TAB_PATHS[tab] === path) || 'home'
+  return Object.keys(TAB_PATHS).find((tab) => TAB_PATHS[tab] === path.replace(/\/+$/, '')) || 'home'
 }
 let currentTab = tabFromPath(location.pathname)
 let storeFilter = 'all'
@@ -156,6 +157,9 @@ async function api(path, { method = 'GET', body } = {}) {
     if (inflight.has(key)) throw new Error('')
     inflight.add(key)
   }
+  // Lo que podría quedar en cola lleva ya su id: si la red cae a mitad y la
+  // petición sí llegó, el reintento no lo duplica.
+  if (body && canQueue(path, method)) body = withClientIds(path, method, body)
   try {
     return await apiRequest(path, method, body)
   } catch (e) {
@@ -165,9 +169,11 @@ async function api(path, { method = 'GET', body } = {}) {
 }
 // ---- uso sin conexión ----
 // Se guarda en el móvil la última información recibida. Sin red, la app la
-// muestra y deja marcar compras, añadir productos, cambiar cantidades y
-// completar tareas: esas acciones se apuntan en una cola y se envían solas
-// al volver la conexión.
+// muestra y deja marcar compras, añadir productos, cambiar cantidades,
+// completar tareas, apuntar gastos y pagos, y tocar la agenda y el menú: esas
+// acciones se apuntan en una cola y se envían solas al volver la conexión.
+// Lo creado sin red lleva un id hecho aquí («c-…») que el servidor respeta,
+// así lo que se haga después sobre ello llega bien y un reintento no duplica.
 const CACHE_KEY = 'notehome.cache'
 const OUTBOX_KEY = 'notehome.outbox'
 let isOffline = false
@@ -205,7 +211,22 @@ const QUEUEABLE = [
   ['POST', /^\/shopping\/bulk$/],
   ['PATCH', /^\/shopping\/[^/]+$/],
   ['POST', /^\/tasks\/[^/]+\/(complete|undo)$/],
+  ['POST', /^\/expenses$/],
+  ['POST', /^\/expenses\/[^/]+\/paid$/],
+  ['POST', /^\/events$/],
+  ['PATCH', /^\/events\/[^/]+$/],
+  ['DELETE', /^\/events\/[^/]+$/],
+  ['PUT', /^\/meals$/],
 ]
+const newClientId = () => 'c-' + Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(36).padStart(2, '0')).join('').slice(0, 20)
+
+// Pone id a lo que se crea, antes de guardarlo en la cola.
+function withClientIds(path, method, body) {
+  if (method !== 'POST') return body
+  if (path === '/shopping/bulk') return { ...body, items: (body.items || []).map((it) => ({ ...it, id: it.id || newClientId() })) }
+  if (path === '/expenses' || path === '/events') return { ...body, id: body.id || newClientId() }
+  return body
+}
 const canQueue = (path, method) => QUEUEABLE.some(([m, re]) => m === method && re.test(path))
 
 // Refleja en pantalla, sin esperar al servidor, lo que se ha puesto en cola.
@@ -220,7 +241,7 @@ function applyLocal(path, method, body) {
     const items = (body.items || []).filter((it) => !DATA.shopping.some((i) => i.status === 'pending' && normName(i.name) === normName(it.name)))
     for (const it of items) {
       DATA.shopping.unshift({
-        id: 'tmp-' + Math.random().toString(36).slice(2, 9), name: it.name, qty: it.qty || 1, unit: it.unit || 'ud',
+        id: it.id, name: it.name, qty: it.qty || 1, unit: it.unit || 'ud',
         category: it.category || 'otros', stores: it.stores || [], store: (it.stores || [])[0] || '', note: '', priority: false,
         status: 'pending', addedBy: DATA.me.id, createdAt: now,
       })
@@ -235,11 +256,33 @@ function applyLocal(path, method, body) {
       if (task.multiPerDay) task.completionsToday = (Number(task.completionsToday) || 0) + 1
       else Object.assign(task, { isDone: true, state: 'done', completedBy: DATA.me.id, completedAt: now })
     } else if (task) Object.assign(task, { isDone: false, state: 'today', completedBy: null, completedAt: null })
+  } else if (path === '/expenses') {
+    const paidBy = body.paidBy || null
+    const splits = (body.splits || []).map((sp) => ({ memberId: sp.memberId, value: sp.value, paid: sp.memberId === paidBy, paidAt: sp.memberId === paidBy ? now : null }))
+    const mine = splits.find((sp) => sp.memberId === DATA.me.id)
+    DATA.expenses.unshift({
+      id: body.id, title: body.title, total: body.total, recurring: false, cycleLabel: body.cycleLabel || '', splitMode: body.splitMode,
+      visibility: body.visibility, createdBy: DATA.me.id, createdAt: now, paidBy, period: DATA.today.slice(0, 7), fixedId: null, hasReceipt: false,
+      splits, allPaid: splits.every((sp) => sp.paid), paidCount: splits.filter((sp) => sp.paid).length, myPaid: Boolean(mine?.paid),
+      myAmount: mine ? (body.splitMode === 'percent' ? (body.total * mine.value) / 100 : mine.value) : 0, canManage: true,
+    })
+  } else if ((m = path.match(/^\/expenses\/([^/]+)\/paid$/))) {
+    const sp = DATA.expenses.find((e) => e.id === m[1])?.splits.find((x) => x.memberId === body.memberId)
+    if (sp) Object.assign(sp, { paid: Boolean(body.paid), paidAt: body.paid ? now : null })
+  } else if (path === '/events') {
+    DATA.events = [...(DATA.events || []), { id: body.id, title: body.title, date: body.date, time: body.time || '', repeat: body.repeat || 'none', memberIds: body.memberIds || [], notes: body.notes || '', createdBy: DATA.me.id, canManage: true }]
+  } else if ((m = path.match(/^\/events\/([^/]+)$/))) {
+    if (method === 'DELETE') DATA.events = (DATA.events || []).filter((e) => e.id !== m[1])
+    else Object.assign((DATA.events || []).find((e) => e.id === m[1]) || {}, body)
+  } else if (path === '/meals') {
+    DATA.meals = (DATA.meals || []).filter((x) => !(x.date === body.date && x.slot === body.slot))
+    if (body.title) DATA.meals.push({ id: 'meal-' + body.date + body.slot, date: body.date, slot: body.slot, title: body.title, ingredients: body.ingredients || [] })
   }
   return {}
 }
 
 function queueAction(path, method, body) {
+  body = withClientIds(path, method, body)
   const outbox = readOutbox()
   outbox.push({ path, method, body, at: Date.now() })
   writeOutbox(outbox)
@@ -253,8 +296,6 @@ function queueAction(path, method, body) {
 // Envía la cola en orden. Si vuelve a fallar la red, se para y se reintenta
 // más tarde; si el servidor rechaza una acción (p. ej. un producto que otro
 // ya quitó), se descarta.
-// shortcut: lo añadido sin red y luego tocado sin red (ids «tmp-») se descarta
-// al enviar; mejorar si se ve que pasa a menudo.
 let flushing = false
 async function flushOutbox() {
   if (flushing || !TOKEN) return
@@ -264,13 +305,11 @@ async function flushOutbox() {
     if (outbox.length) setOffline(false)
     while (outbox.length) {
       const entry = outbox[0]
-      if (!/\/tmp-/.test(entry.path)) {
-        try {
-          await apiRequest(entry.path, entry.method, entry.body)
-        } catch (e) {
-          if (e.offline) { setOffline(true); return }
-          console.warn('[sin conexión] acción descartada', entry.path, e.message)
-        }
+      try {
+        await apiRequest(entry.path, entry.method, entry.body)
+      } catch (e) {
+        if (e.offline) { setOffline(true); return }
+        console.warn('[sin conexión] acción descartada', entry.path, e.message)
       }
       outbox = readOutbox().slice(1)
       writeOutbox(outbox)
@@ -298,8 +337,92 @@ async function apiRequest(path, method, body) {
   try { data = text ? JSON.parse(text) : null } catch { data = null }
   // Un PIN incorrecto también responde 401, pero no es una sesión caducada.
   if (res.status === 401 && path !== '/auth/login') { doLogoutLocal(); throw new Error('Sesión caducada. Vuelve a entrar.') }
+  if (res.status === 402 && data && data.upgrade) { offerUpgrade(data.feature); throw new Error('') }
   if (!res.ok) throw new Error((data && data.error) || 'No se pudo completar la acción.')
   return data
+}
+
+// =========================================================
+// PLANES: Gratis y Completo (pago único por hogar)
+// =========================================================
+const isFull = () => !DATA || DATA.plan?.plan === 'full'
+const PLAN_FEATURE_TEXT = {
+  members: 'Más de 4 personas en casa',
+  fixed: 'Los gastos fijos automáticos y el presupuesto mensual',
+  receipts: 'Las fotos de tickets',
+  menu: 'El menú semanal',
+  rotation: 'Los turnos rotativos de tareas',
+  export: 'Exportar los gastos a Excel',
+}
+const planPrice = () => {
+  const full = DATA?.plans?.full || {}
+  return ((full.priceCents || 0) / 100).toLocaleString('es-ES', { style: 'currency', currency: (full.currency || 'eur').toUpperCase() })
+}
+// Si la casa tiene el plan, ejecuta; si no, ofrece mejorarlo.
+function withPlan(feature, run) {
+  if (isFull()) return run()
+  offerUpgrade(feature)
+}
+async function offerUpgrade(feature) {
+  const isAdmin = DATA?.me?.role === 'admin'
+  const what = PLAN_FEATURE_TEXT[feature] || 'Esto'
+  const ok = await askConfirm(
+    `${what}: plan Completo`,
+    isAdmin
+      ? `Tu casa está en el plan Gratis. El plan Completo lo desbloquea todo para toda la casa con un único pago de ${planPrice()}, sin cuotas.`
+      : 'Tu casa está en el plan Gratis. Pídele a un administrador de la casa que active el plan Completo (pago único).',
+    { okLabel: isAdmin ? 'Ver el plan Completo' : 'Entendido' },
+  )
+  if (ok && isAdmin) openPlanSheet()
+}
+function openPlanSheet() {
+  const plans = DATA.plans || { free: { features: [] }, full: { features: [] } }
+  const full = isFull()
+  const source = DATA.plan?.source
+  $('#modalBody').innerHTML = `
+    <p class="hint" style="margin:0 0 0.8rem;">${full
+      ? `Tu casa tiene el plan Completo${source === 'fundador' ? ' por ser de las primeras en usar Panel Hogar. ¡Gracias!' : '.'} Todo desbloqueado para todas las personas de casa.`
+      : `Tu casa usa el plan Gratis. Con un único pago de <strong>${esc(planPrice())}</strong> desbloqueas todo, para siempre y para toda la casa.`}</p>
+    <div class="plan-compare">
+      <div class="plan-col ${full ? '' : 'is-current'}">
+        <p class="plan-name">Gratis</p>
+        <ul>${plans.free.features.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>
+      </div>
+      <div class="plan-col ${full ? 'is-current' : ''}">
+        <p class="plan-name">Completo · ${esc(planPrice())} una vez</p>
+        <ul><li>Todo lo del plan Gratis</li>${plans.full.features.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>
+      </div>
+    </div>
+    ${plans.full.launchNote ? `<p class="hint">${esc(plans.full.launchNote)}</p>` : ''}
+    ${full ? '' : `
+      <div class="sheet-actions">
+        ${DATA.me.role !== 'admin'
+          ? '<p class="hint">Solo un administrador de la casa puede activarlo.</p>'
+          : plans.checkout
+            ? `<button type="button" class="btn-dark" onclick="startCheckout()">Pagar ${esc(planPrice())} y activar</button>`
+            : `<p class="hint">El pago en línea se activará muy pronto.${plans.contactEmail ? ` Si quieres el plan ya, escríbenos a <a href="mailto:${esc(plans.contactEmail)}">${esc(plans.contactEmail)}</a>.` : ''}</p>`}
+      </div>`}
+  `
+  openModal(full ? 'Plan Completo' : 'Mejorar el plan')
+}
+async function startCheckout() {
+  try {
+    const { url } = await api('/billing/checkout', { method: 'POST' })
+    location.href = url
+  } catch (e) { toast(e.message, 'error') }
+}
+// Vuelta del pago: el aviso de Stripe puede tardar unos segundos.
+async function afterPaymentReturn() {
+  const result = new URLSearchParams(location.search).get('pago')
+  if (!result) return
+  history.replaceState({}, '', location.pathname)
+  if (result !== 'ok') return toast('Pago cancelado. No se ha cobrado nada.')
+  toast('Pago recibido. Activando el plan Completo…', 'ok')
+  for (let i = 0; i < 10 && !isFull(); i++) {
+    await new Promise((r) => setTimeout(r, 2000))
+    await loadData()
+  }
+  toast(isFull() ? '¡Listo! Tu casa ya tiene el plan Completo.' : 'El pago está hecho; el plan se activará en unos minutos.', 'ok')
 }
 
 // =========================================================
@@ -593,6 +716,11 @@ async function autoResume() {
     history.replaceState({}, '', location.pathname)
   }
 
+  // Desde la web pública: «Crear mi hogar gratis».
+  if (new URLSearchParams(location.search).has('crear')) {
+    history.replaceState({}, '', location.pathname)
+    return showAuth('create')
+  }
   const code = localStorage.getItem(CODE_KEY) || ''
   const profile = localStorage.getItem(PROFILE_KEY) || ''
   if (code) {
@@ -766,7 +894,7 @@ function updateBottomNav() {
 
 function switchTab(tab, { fromHistory = false } = {}) {
   const leavingActivity = currentTab === 'actividad'
-  if (!fromHistory && tab !== currentTab) history.pushState({ tab }, '', TAB_PATHS[tab] || '/')
+  if (!fromHistory && tab !== currentTab) history.pushState({ tab }, '', TAB_PATHS[tab] || '/inicio')
   currentTab = tab
   // Al entrar o salir de Actividad se marca todo como visto (también lo
   // que llegó mientras se estaba mirando).
@@ -794,7 +922,7 @@ window.addEventListener('popstate', () => {
   if (!DATA) return
   if (closeTopOverlay()) {
     // Se deshace el paso atrás: la persona sigue en la misma pantalla.
-    history.pushState({ tab: currentTab }, '', TAB_PATHS[currentTab] || '/')
+    history.pushState({ tab: currentTab }, '', TAB_PATHS[currentTab] || '/inicio')
     return
   }
   switchTab(tabFromPath(location.pathname), { fromHistory: true })
@@ -1070,6 +1198,7 @@ let menuWeek = 0
 const MEAL_SLOTS = [['comida', '☀️ Comida'], ['cena', '🌙 Cena']]
 
 function setShopMode(mode) {
+  if (mode === 'menu' && !isFull()) return offerUpgrade('menu')
   shopMode = mode
   try { localStorage.setItem('notehome.shopMode', mode) } catch { /* sin almacenamiento */ }
   renderView()
@@ -1279,9 +1408,9 @@ function renderShopping() {
   const modeTabs = `
     <div class="shop-tabs" role="tablist" aria-label="Compras">
       <button type="button" role="tab" aria-selected="${shopMode === 'list'}" class="${shopMode === 'list' ? 'is-active' : ''}" onclick="setShopMode('list')">🛒 Lista</button>
-      <button type="button" role="tab" aria-selected="${shopMode === 'menu'}" class="${shopMode === 'menu' ? 'is-active' : ''}" onclick="setShopMode('menu')">🍽️ Menú semanal</button>
+      <button type="button" role="tab" aria-selected="${shopMode === 'menu'}" class="${shopMode === 'menu' ? 'is-active' : ''}" onclick="setShopMode('menu')">${isFull() ? '🍽️' : '🔒'} Menú semanal</button>
     </div>`
-  if (shopMode === 'menu') {
+  if (shopMode === 'menu' && isFull()) {
     return `<section class="panel shop" aria-labelledby="shoppingTitle"><h2 class="sr-only" id="shoppingTitle">Menú semanal</h2>${modeTabs}${renderMenu()}</section>`
   }
   return `
@@ -1728,7 +1857,7 @@ function renderExpenses() {
     <section aria-labelledby="expensesTitle">
       <div class="panel-head">
         <h2 class="panel-title" id="expensesTitle">Gastos compartidos</h2>
-        ${list.length ? '<button type="button" class="mini-btn" onclick="exportExpenses()">📊 Excel</button>' : '<span class="panel-hint">Añade uno con ＋</span>'}
+        ${list.length ? `<button type="button" class="mini-btn" onclick="withPlan('export', exportExpenses)">${isFull() ? '' : '🔒 '}📊 Excel</button>` : '<span class="panel-hint">Añade uno con ＋</span>'}
       </div>
       <div class="balance-hero">
         <p>${net > 0.004 ? 'En total te deben' : net < -0.004 ? 'En total debes' : 'Estás en paz con todos'}</p>
@@ -1800,7 +1929,7 @@ function expenseCard(exp) {
           <div class="expense-tools">
             ${exp.hasReceipt
               ? `<button onclick="viewReceipt('${exp.id}')" class="mini-btn">🧾 Ver ticket</button>`
-              : `<button onclick="pickReceipt('${exp.id}')" class="mini-btn">📷 Añadir ticket</button>`}
+              : `<button onclick="withPlan('receipts', () => pickReceipt('${exp.id}'))" class="mini-btn">${isFull() ? '' : '🔒 '}📷 Añadir ticket</button>`}
             ${exp.canManage ? `<button onclick="openExpenseModal('${exp.id}')" class="mini-btn">✎ Editar</button>` : ''}
           </div>
         </div>` : ''}
@@ -1900,7 +2029,8 @@ const EVERY_LABEL = { 1: 'Cada mes', 2: 'Cada 2 meses', 3: 'Cada 3 meses', 6: 'C
 
 function budgetHtml(list) {
   const month = DATA.today.slice(0, 7)
-  const spent = list.filter((e) => e.period === month).reduce((sum, e) => sum + Number(e.total), 0)
+  // El total del servidor incluye los gastos privados que esta persona no ve.
+  const spent = Math.max(Number(DATA.monthSpent) || 0, list.filter((e) => e.period === month).reduce((sum, e) => sum + Number(e.total), 0))
   const budget = Number(DATA.budget) || 0
   const pct = budget ? Math.round((spent / budget) * 100) : 0
   const isAdmin = DATA.me.role === 'admin'
@@ -1914,7 +2044,7 @@ function budgetHtml(list) {
       ${budget ? `
         <div class="expense-bar budget-bar ${pct > 100 ? 'is-over' : pct >= 85 ? 'is-warn' : ''}" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.min(pct, 100)}" aria-label="Presupuesto usado"><i style="width:${Math.min(pct, 100)}%"></i></div>
         <p class="expense-progress">${spent > budget ? `⚠️ Te has pasado ${money(spent - budget)}` : `Quedan ${money(budget - spent)} este mes (${pct}% usado)`}</p>` : ''}
-      ${isAdmin ? `<button type="button" class="link-btn" onclick="editBudget()">${budget ? 'Cambiar presupuesto' : 'Poner un presupuesto mensual'}</button>` : ''}
+      ${isAdmin ? `<button type="button" class="link-btn" onclick="withPlan('fixed', editBudget)">${isFull() ? '' : '🔒 '}${budget ? 'Cambiar presupuesto' : 'Poner un presupuesto mensual'}</button>` : ''}
     </div>`
 }
 
@@ -1939,7 +2069,7 @@ function fixedListHtml() {
   return `
     <p class="section-label">Gastos fijos</p>
     ${rows || '<p class="hint" style="padding:0 1rem;margin:0 0 0.4rem;">Alquiler, luz, internet… Apúntalos una vez y se añaden solos cada mes.</p>'}
-    <button type="button" class="list-link" onclick="openExpenseModal(null, true)">+ Añadir gasto fijo</button>`
+    <button type="button" class="list-link" onclick="withPlan('fixed', () => openExpenseModal(null, true))">${isFull() ? '' : '🔒 '}+ Añadir gasto fijo</button>`
 }
 
 function expensesByMonthHtml(list) {
@@ -2331,7 +2461,8 @@ function taskDraftFromForm() {
   if ($('#taskWeekday')) draft.weekday = Number($('#taskWeekday').value)
   if ($('#taskInterval')) draft.intervalDays = Number($('#taskInterval').value) || 1
   if ($('#taskAssigned')) {
-    const value = $('#taskAssigned').value
+    let value = $('#taskAssigned').value
+    if (value === '__rot' && !isFull()) { value = ''; offerUpgrade('rotation') }
     draft.rotationOn = value === '__rot'
     if (!draft.rotationOn) draft.assignedTo = value
   }
@@ -2428,7 +2559,7 @@ function renderTaskModal() {
         <select id="taskAssigned" onchange="taskDraftFromForm(); renderTaskModal()">
           <option value="" ${!d.rotationOn && !d.assignedTo ? 'selected' : ''}>👨‍👩‍👦 Toda la casa (sin asignar)</option>
           ${DATA.members.map((m) => `<option value="${m.id}" ${!d.rotationOn && d.assignedTo === m.id ? 'selected' : ''}>${esc(m.name)}${m.id === DATA.me.id ? ' (tú)' : ''}</option>`).join('')}
-          <option value="__rot" ${d.rotationOn ? 'selected' : ''}>🔁 Por turnos (se la van pasando)</option>
+          <option value="__rot" ${d.rotationOn ? 'selected' : ''}>${isFull() ? '🔁' : '🔒'} Por turnos (se la van pasando)</option>
         </select>
       </label>
       ${d.rotationOn ? `
@@ -2636,7 +2767,7 @@ function renderExpenseModal() {
           <span>¿Se repite?</span>
           <select id="expRec" onchange="expenseDraftFromForm(); renderExpenseModal()">
             ${d.fixedId ? '' : `<option value="0" ${!d.repeat ? 'selected' : ''}>Una vez</option>`}
-            ${Object.entries(EVERY_LABEL).map(([k, v]) => `<option value="${k}" ${Number(d.repeat) === Number(k) ? 'selected' : ''}>🔄 ${v}</option>`).join('')}
+            ${Object.entries(EVERY_LABEL).map(([k, v]) => `<option value="${k}" ${Number(d.repeat) === Number(k) ? 'selected' : ''}>${isFull() ? '🔄' : '🔒'} ${v}</option>`).join('')}
           </select>
         </label>`}
       </div>
@@ -2702,6 +2833,7 @@ function expenseDraftFromForm() {
   draft.title = $('#expTitle').value
   draft.total = $('#expTotal').value
   if ($('#expRec')) draft.repeat = Number($('#expRec').value) || 0
+  if (draft.repeat && !draft.fixedId && !isFull()) { draft.repeat = 0; offerUpgrade('fixed') }
   if ($('#expDay')) draft.day = $('#expDay').value
   if ($('#expStartNow')) draft.startNow = $('#expStartNow').checked
   if ($('#expVis')) draft.visibility = $('#expVis').value
@@ -2806,10 +2938,15 @@ function renderSettings() {
       <button onclick="openChangePin()" class="settings-btn settings-btn-secondary">🔑 Cambiar PIN</button>
     </div>
 
+    <button type="button" class="plan-banner ${isFull() ? 'is-full' : ''}" onclick="openPlanSheet()">
+      <span><strong>${isFull() ? '⭐ Plan Completo' : 'Plan Gratis'}</strong><span class="hint" style="display:block;margin:0;">${isFull() ? 'Todo desbloqueado para toda la casa.' : `Desbloquéalo todo con un pago único de ${esc(planPrice())}.`}</span></span>
+      <span class="chev" aria-hidden="true">›</span>
+    </button>
+
     <div class="settings-section">
       <div class="panel-head" style="padding:0;margin-bottom:0.3rem;">
         <p class="panel-title" style="font-size:0.85rem;">Personas en casa</p>
-        ${DATA.me.role === 'admin' ? '<button onclick="openAddMember()" class="mini-btn">+ Añadir persona</button>' : ''}
+        ${DATA.me.role === 'admin' ? `<button onclick="${!isFull() && DATA.members.length >= (DATA.plans?.free?.memberLimit || 4) ? "offerUpgrade('members')" : 'openAddMember()'}" class="mini-btn">${!isFull() && DATA.members.length >= (DATA.plans?.free?.memberLimit || 4) ? '🔒 ' : ''}+ Añadir persona</button>` : ''}
       </div>
       ${DATA.me.role === 'admin' ? '<p class="hint" style="margin:0 0 0.3rem;">Toca a una persona para editarla, restablecer su PIN o quitarla.</p>' : ''}
       ${DATA.members.map((m) => {
@@ -3039,7 +3176,7 @@ function copyWelcome() {
 }
 
 function shareHouseLink() {
-  const url = `${location.origin}/?casa=${encodeURIComponent(DATA.household.code)}`
+  const url = `${location.origin}/inicio?casa=${encodeURIComponent(DATA.household.code)}`
   const done = () => toast('Enlace copiado. Compártelo para entrar sin código.', 'ok')
   const fallback = () => { askText('Copia este enlace', '', { value: url, maxlength: 500 }, { okLabel: 'Hecho' }) }
   if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -3219,7 +3356,7 @@ async function logout() {
   DATA = null
   if (sse) { sse.close(); sse = null }
   currentTab = 'home'
-  history.replaceState({}, '', '/')
+  history.replaceState({}, '', '/inicio')
   showAuth(savedHouseholds().length ? 'houses' : 'welcome')
 }
 
@@ -3399,6 +3536,7 @@ async function init() {
       connectSSE()
       maybeShowTutorial()
       if (readOutbox().length) flushOutbox().then(() => loadData())
+      afterPaymentReturn()
       return
     } catch {
       // Un 401 ya cerró la sesión dentro de api(). Cualquier otro fallo

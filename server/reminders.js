@@ -57,7 +57,7 @@ export function buildReminder(kind, member, tasks, extra = {}) {
     if (overdue.length) parts.push(`Atrasada${overdue.length > 1 ? 's' : ''}: ${listNames(overdue, 2)}.`)
     if (urgentShopping) parts.push(`🛒 ${urgentShopping} ${urgentShopping === 1 ? 'cosa urgente' : 'cosas urgentes'} en la compra.`)
     if (!parts.length) return null
-    return { title: `Buenos días, ${firstName} ☀️`, body: parts.join(' '), url: '/', tag: 'reminder-morning' }
+    return { title: `Buenos días, ${firstName} ☀️`, body: parts.join(' '), url: '/inicio', tag: 'reminder-morning' }
   }
   const mine = dueFor(member, tasks, { onlyMine: true })
   if (!mine.length) return null

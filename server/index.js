@@ -22,9 +22,13 @@ import {
   DATA_DIR,
 } from './db.js'
 import { vapidPublicKey, notifyHouseholdMembers } from './push.js'
-import { registerAdminRoutes, superAdminCredentials } from './admin.js'
+import { adminAuth, registerAdminRoutes, superAdminCredentials } from './admin.js'
 import { createBackup, scheduleDailyBackups } from './backup.js'
 import { sendOffsite } from './offsite.js'
+import { limitStore } from './limits.js'
+import { getSetting } from './settings.js'
+import { registerSiteRoutes, runSiteMigrations } from './site.js'
+import { householdPlan, isFull, planSettings, publicPlans, registerPlanRoutes, requireFull, runPlanMigrations, upgradeError } from './plans.js'
 import { TIME_RE, buildReminder, startReminders } from './reminders.js'
 import { REPEATS, occursOn } from './calendar.js'
 import {
@@ -49,7 +53,9 @@ const HOST = process.env.HOST || '0.0.0.0'
 
 app.disable('x-powered-by')
 app.set('trust proxy', 1)
-app.use(express.json({ limit: '256kb' }))
+// El aviso de pago de Stripe necesita el cuerpo sin procesar para comprobar la firma.
+const jsonBody = express.json({ limit: '256kb' })
+app.use((req, res, next) => (req.path === '/api/billing/webhook' ? next() : jsonBody(req, res, next)))
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff')
   res.setHeader('Referrer-Policy', 'same-origin')
@@ -104,6 +110,18 @@ function rememberStores(householdId, names) {
 const RECURRENCES = new Set(['none', 'daily', 'weekdays', 'weekly', 'monthly', 'custom'])
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+
+// Identificador creado en el móvil para lo que se hace sin conexión: así las
+// acciones siguientes pueden referirse a ello y un reintento no lo duplica.
+const CLIENT_ID_RE = /^c-[a-z0-9]{10,40}$/
+const clientId = (value) => (typeof value === 'string' && CLIENT_ID_RE.test(value) ? value : null)
+
+// Dirección pública de la web (para enlaces de pago, sitemap…): la del
+// superadmin si está puesta; si no, la de la petición.
+function baseUrl(req) {
+  const configured = String(getSetting('site').siteUrl || '').replace(/\/+$/, '')
+  return configured || `${req.protocol}://${req.get('host')}`
+}
 
 const clean = (value, max = 200) =>
   typeof value === 'string' ? value.trim().replace(/\s+/g, ' ').slice(0, max) : ''
@@ -581,6 +599,12 @@ function bootstrap(req) {
       .filter((row) => canSeeFixed(session, row))
       .map((row) => serializeFixed(row, session)),
     budget: db.prepare('SELECT budget FROM households WHERE id = ?').get(session.household_id)?.budget || 0,
+    plan: householdPlan(session.household_id),
+    plans: publicPlans(),
+    // Gastado este mes por toda la casa, privados incluidos (solo el total).
+    monthSpent: db
+      .prepare(`SELECT COALESCE(SUM(total), 0) AS n FROM expenses WHERE household_id = ? AND archived = 0 AND COALESCE(period, substr(created_at, 1, 7)) = ?`)
+      .get(session.household_id, dateKey().slice(0, 7)).n,
     balance: pairBalances(expenseRows),
     events: db.prepare('SELECT * FROM events WHERE household_id = ? ORDER BY date ASC, time ASC').all(session.household_id).map((row) => serializeEvent(row, session)),
     meals: db
@@ -687,8 +711,7 @@ function householdLookup(code) {
 }
 
 // Límite sencillo de peticiones por IP para las rutas públicas (sin sesión).
-// shortcut: contador en memoria; pasar a la base de datos si hay varias instancias.
-const rateBuckets = new Map()
+const rateBuckets = limitStore('rate')
 function rateLimit(name, max, windowMs, message) {
   return (req, res, next) => {
     const key = name + ':' + (req.ip || 'desconocida')
@@ -699,14 +722,11 @@ function rateLimit(name, max, windowMs, message) {
       return next()
     }
     bucket.count += 1
+    rateBuckets.set(key, bucket)
     if (bucket.count > max) return res.status(429).json({ error: message })
     next()
   }
 }
-setInterval(() => {
-  const now = Date.now()
-  for (const [key, bucket] of rateBuckets) if (bucket.reset < now) rateBuckets.delete(key)
-}, 10 * 60_000).unref()
 
 // Buscar códigos de hogar: 60 cada 10 minutos (evita probar códigos al azar).
 const lookupLimit = rateLimit('lookup', 60, 10 * 60_000, 'Demasiadas búsquedas. Espera unos minutos.')
@@ -758,12 +778,10 @@ app.post('/api/setup', setupLimit, (req, res) => {
 
 // Freno a quien intenta adivinar un PIN: tras 5 fallos seguidos el perfil
 // queda bloqueado 5 minutos (y el bloqueo se duplica en cada racha, hasta 1 h).
-// shortcut: contador en memoria, se reinicia al reiniciar el servidor; pasar a
-// la base de datos si se despliega con varias instancias.
 const LOGIN_MAX_FAILS = 5
 const LOGIN_LOCK_MS = 5 * 60_000
 const LOGIN_LOCK_MAX_MS = 60 * 60_000
-const loginFails = new Map()
+const loginFails = limitStore('login')
 
 function loginLockedFor(memberId) {
   const entry = loginFails.get(memberId)
@@ -940,6 +958,7 @@ app.post('/api/tasks', auth, (req, res) => {
   const members = input.memberIds.filter((id) => activeIds.has(id))
   input.rotation = input.rotation.filter((id) => activeIds.has(id))
   if (input.rotation.length < 2) input.rotation = []
+  if (input.rotation.length && !isFull(req.household.id)) return res.status(402).json(upgradeError('rotation'))
   if (input.rotation.length && !input.rotation.includes(input.assignedTo)) input.assignedTo = input.rotation[0]
 
   const id = uid()
@@ -1012,6 +1031,7 @@ app.patch('/api/tasks/:id', auth, (req, res) => {
   let assignedTo = input.assignedTo && activeIds.has(input.assignedTo) ? input.assignedTo : null
   let rotation = input.rotation.filter((id) => activeIds.has(id))
   if (rotation.length < 2) rotation = []
+  if (rotation.length && !isFull(req.household.id)) return res.status(402).json(upgradeError('rotation'))
   if (rotation.length && !rotation.includes(assignedTo)) assignedTo = rotation[0]
 
   db.prepare(
@@ -1232,7 +1252,7 @@ function readShopItem(source, householdId, shopSlugs) {
 }
 
 function insertShopItem(householdId, memberId, item, { note = '', priority = 0 } = {}) {
-  const id = uid()
+  const id = item.id || uid()
   db.prepare(
     `INSERT INTO shopping_items (id, household_id, name, quantity, qty, unit, category, store, stores, note, priority, added_by, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -1284,10 +1304,16 @@ app.post('/api/shopping/bulk', auth, (req, res) => {
     const key = nameKey(item.name)
     if (!item.name || seen.has(key)) continue
     seen.add(key)
+    item.id = clientId(source.id)
+    // Ya enviado antes (reintento sin conexión): no se vuelve a añadir.
+    if (item.id && db.prepare('SELECT 1 FROM shopping_items WHERE id = ?').get(item.id)) continue
     items.push(item)
     if (items.length >= 30) break
   }
-  if (!items.length) return res.status(400).json({ error: 'Escribe al menos un producto.' })
+  if (!items.length) {
+    if (raw.some((entry) => clientId(entry?.id))) return res.json({ ok: true, count: 0, skipped: raw.length })
+    return res.status(400).json({ error: 'Escribe al menos un producto.' })
+  }
 
   // Evita duplicados con lo que ya está pendiente en la lista.
   const pendingNames = pendingNameKeys(req.household.id)
@@ -1587,9 +1613,9 @@ function validateExpenseSplit(input) {
   return null
 }
 
-function persistExpense(input, householdId, createdBy, existingId = null) {
+function persistExpense(input, householdId, createdBy, existingId = null, newId = null) {
   const activeIds = new Set(householdMembers(householdId).map((m) => m.id))
-  const id = existingId || uid()
+  const id = existingId || newId || uid()
   // Al editar, quien sigue participando conserva su estado de pago.
   const previousPaid = new Map(
     existingId ? expenseSplitRows(existingId).map((row) => [row.member_id, { paid: row.paid, paidAt: row.paid_at }]) : [],
@@ -1664,6 +1690,8 @@ function pairPendingSplits(householdId, x, y) {
 }
 
 app.post('/api/expenses', auth, (req, res) => {
+  const newId = clientId(req.body?.id)
+  if (newId && db.prepare('SELECT 1 FROM expenses WHERE id = ?').get(newId)) return res.json({ ok: true, id: newId })
   const input = readExpenseInput(req.body)
   if (!input.title) return res.status(400).json({ error: 'Ponle un concepto al gasto.' })
   if (input.total <= 0) return res.status(400).json({ error: 'El importe total debe ser mayor que cero.' })
@@ -1674,7 +1702,7 @@ app.post('/api/expenses', auth, (req, res) => {
   const sumError = validateExpenseSplit(input)
   if (sumError) return res.status(400).json({ error: sumError })
 
-  const id = persistExpense(input, req.household.id, req.session.id)
+  const id = persistExpense(input, req.household.id, req.session.id, null, newId)
   logActivity({
     householdId: req.household.id,
     memberId: req.session.id,
@@ -1972,7 +2000,10 @@ function announceFixed(row, ids, period) {
 function runFixedExpenses(today = dateKey()) {
   const current = monthOf(today)
   const dayNow = Number(today.slice(8, 10))
-  const rows = db.prepare('SELECT * FROM fixed_expenses WHERE archived = 0 AND next_period <= ?').all(current)
+  const rows = db
+    .prepare('SELECT * FROM fixed_expenses WHERE archived = 0 AND next_period <= ?')
+    .all(current)
+    .filter((row) => isFull(row.household_id))
   for (const row of rows) {
     let next = row.next_period
     const created = []
@@ -2006,7 +2037,7 @@ function validateFixedInput(input, session) {
   return validateExpenseSplit(input)
 }
 
-app.post('/api/fixed-expenses', auth, (req, res) => {
+app.post('/api/fixed-expenses', auth, requireFull('fixed'), (req, res) => {
   const input = readFixedInput(req.body)
   const error = validateFixedInput(input, req.session)
   if (error) return res.status(400).json({ error })
@@ -2076,7 +2107,7 @@ app.delete('/api/fixed-expenses/:id', auth, (req, res) => {
   res.json({ ok: true })
 })
 
-app.put('/api/budget', auth, adminOnly, (req, res) => {
+app.put('/api/budget', auth, adminOnly, requireFull('fixed'), (req, res) => {
   const budget = Math.round(Math.max(0, Number(req.body?.budget) || 0) * 100) / 100
   if (budget > 10_000_000) return res.status(400).json({ error: 'Ese presupuesto es demasiado alto.' })
   db.prepare('UPDATE households SET budget = ? WHERE id = ?').run(budget, req.household.id)
@@ -2131,7 +2162,7 @@ function removeReceiptFile(name) {
   if (name && RECEIPT_NAME_RE.test(name)) fs.rmSync(path.join(RECEIPT_DIR, name), { force: true })
 }
 
-app.put('/api/expenses/:id/receipt', auth, express.raw({ type: 'image/*', limit: '4mb' }), (req, res) => {
+app.put('/api/expenses/:id/receipt', auth, requireFull('receipts'), express.raw({ type: 'image/*', limit: '4mb' }), (req, res) => {
   const expense = visibleExpense(req, res)
   if (!expense) return
   const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0)
@@ -2193,6 +2224,9 @@ app.post('/api/members', auth, adminOnly, (req, res) => {
   const avatar = clean(req.body.avatar, 16)
   if (!name) return res.status(400).json({ error: 'Escribe el nombre de la persona.' })
   if (!validPin(pin)) return res.status(400).json({ error: PIN_ERROR })
+  if (!isFull(req.household.id) && householdMembers(req.household.id).length >= planSettings().freeMemberLimit) {
+    return res.status(402).json(upgradeError('members'))
+  }
   const duplicate = db
     .prepare('SELECT 1 FROM members WHERE household_id = ? AND active = 1 AND lower(name) = lower(?)')
     .get(req.household.id, name)
@@ -2381,7 +2415,8 @@ app.post('/api/events', auth, (req, res) => {
   const input = readEventInput(req.body || {}, req.household.id)
   if (!input.title) return res.status(400).json({ error: 'Ponle un nombre al evento.' })
   if (!input.date) return res.status(400).json({ error: 'Elige el día del evento.' })
-  const id = uid()
+  const id = clientId(req.body?.id) || uid()
+  if (db.prepare('SELECT 1 FROM events WHERE id = ?').get(id)) return res.json({ ok: true, id })
   db.prepare(
     `INSERT INTO events (id, household_id, title, date, time, repeat, member_ids, notes, created_by, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -2422,7 +2457,7 @@ const MEAL_SLOTS = new Set(['comida', 'cena'])
 const serializeMeal = (row) => ({ id: row.id, date: row.date, slot: row.slot, title: row.title, ingredients: parseIds(row.ingredients) })
 
 // Guarda el plato de un día y comida; sin nombre, lo quita.
-app.put('/api/meals', auth, (req, res) => {
+app.put('/api/meals', auth, requireFull('menu'), (req, res) => {
   const date = validDate(req.body?.date) ? req.body.date : ''
   const slot = MEAL_SLOTS.has(req.body?.slot) ? req.body.slot : ''
   if (!date || !slot) return res.status(400).json({ error: 'Falta el día o la comida.' })
@@ -2445,7 +2480,7 @@ app.put('/api/meals', auth, (req, res) => {
 })
 
 // Pasa los ingredientes de uno o varios platos a la lista de la compra.
-app.post('/api/meals/to-shopping', auth, (req, res) => {
+app.post('/api/meals/to-shopping', auth, requireFull('menu'), (req, res) => {
   const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String).slice(0, 60) : []
   const rows = ids.length
     ? db.prepare(`SELECT * FROM meals WHERE household_id = ? AND id IN (${ids.map(() => '?').join(',')})`).all(req.household.id, ...ids)
@@ -2523,7 +2558,7 @@ app.post('/api/reminders/test', auth, async (req, res) => {
   const message = buildReminder('morning', req.session, ctx.tasks, ctx) || {
     title: `Buenos días, ${req.session.name} ☀️`,
     body: 'Hoy no tienes nada pendiente. Así llegará tu recordatorio cada mañana.',
-    url: '/',
+    url: '/inicio',
     tag: 'reminder-test',
   }
   const result = await sendToMembers([req.session.id], message)
@@ -2565,7 +2600,7 @@ app.post('/api/push/test', auth, async (req, res) => {
   const result = await sendToMembers([req.session.id], {
     title: 'NoteHome · avisos activos',
     body: 'Todo listo: te avisaremos cuando haya tareas o compras nuevas.',
-    url: '/',
+    url: '/inicio',
     tag: 'test',
   })
   if (!result.sent) {
@@ -2579,6 +2614,8 @@ app.post('/api/push/test', auth, async (req, res) => {
 /* ---------------- superadmin ---------------- */
 
 registerAdminRoutes(app)
+registerPlanRoutes(app, { auth, adminOnly, adminAuth, broadcast, baseUrl })
+registerSiteRoutes(app, { adminAuth })
 
 /* ---------------- frontend (panel táctil) ---------------- */
 
@@ -2591,19 +2628,23 @@ if (fs.existsSync(PUBLIC_DIR)) {
 }
 
 app.get('/admin', (_req, res) => {
+  res.set('X-Robots-Tag', 'noindex, nofollow')
   if (fs.existsSync(ADMIN)) return res.sendFile(ADMIN)
   res.status(404).send('Panel de superadmin no encontrado.')
 })
 
+// Pantallas del panel (la app); el resto de rutas desconocidas dan 404.
+const APP_PAGES = new Set(['/inicio', '/compras', '/tareas', '/gastos', '/agenda', '/actividad', '/index.html'])
 app.use((req, res, next) => {
-  if (req.method !== 'GET' || req.path.startsWith('/api/')) return next()
+  if (req.method !== 'GET' || !APP_PAGES.has(req.path.replace(/\/+$/, ''))) return next()
+  res.set('X-Robots-Tag', 'noindex')
   if (fs.existsSync(PANEL)) return res.sendFile(PANEL)
   next()
 })
 
 app.use((req, res) => {
   if (req.path.startsWith('/api/')) return res.status(404).json({ error: 'Ruta no encontrada.' })
-  res.status(404).send('NoteHome · panel no encontrado.')
+  res.status(404).type('html').send('<!DOCTYPE html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Página no encontrada</title><link rel="stylesheet" href="/site.css"><main class="page"><h1>Esta página no existe</h1><p><a href="/">Ir al inicio</a> o <a href="/inicio">abrir mi panel</a>.</p></main></html>')
 })
 
 app.use((error, _req, res, _next) => {
@@ -2617,6 +2658,8 @@ runShoppingMigrations({
   onBeforeMigrating: () => console.log(`[notehome] copia antes de migrar: ${createBackup('antes-de-migrar')}`),
 })
 migrateRecurringExpenses()
+runPlanMigrations()
+runSiteMigrations()
 scheduleDailyBackups()
 startReminders(reminderContext)
 // Gastos fijos: al arrancar y cada hora.

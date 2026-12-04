@@ -47,6 +47,13 @@
       </div>
     </header>
 
+    <nav class="flex flex-wrap gap-2 mb-6" aria-label="Secciones">
+      <button data-tab="casas" onclick="showTab('casas')" class="admin-tab px-4 py-2 rounded-xl font-bold text-sm bg-slate-900 text-white">🏠 Casas</button>
+      <button data-tab="planes" onclick="showTab('planes')" class="admin-tab px-4 py-2 rounded-xl font-bold text-sm bg-white border border-slate-200">💶 Planes e ingresos</button>
+      <button data-tab="seo" onclick="showTab('seo')" class="admin-tab px-4 py-2 rounded-xl font-bold text-sm bg-white border border-slate-200">🔎 Web y SEO</button>
+    </nav>
+
+    <div id="tab-casas">
     <section id="stats" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mb-6"></section>
 
     <section class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
@@ -60,6 +67,7 @@
             <tr>
               <th class="px-5 py-3 font-bold">Casa</th>
               <th class="px-4 py-3 font-bold">Código</th>
+              <th class="px-4 py-3 font-bold">Plan</th>
               <th class="px-4 py-3 font-bold text-center">Miembros</th>
               <th class="px-4 py-3 font-bold text-center">Tareas</th>
               <th class="px-4 py-3 font-bold text-center">Compra</th>
@@ -84,6 +92,9 @@
       <p id="offsiteStatus" class="px-5 py-3 text-xs text-slate-600 bg-slate-50 border-b border-slate-100"></p>
       <div id="backupRows" class="divide-y divide-slate-100 text-sm"></div>
     </section>
+    </div>
+    <div id="tab-planes" class="hidden"></div>
+    <div id="tab-seo" class="hidden"></div>
   </div>
 
   <!-- Detalle de casa -->
@@ -261,6 +272,7 @@
         <tr class="border-t border-slate-100 hover:bg-slate-50">
           <td class="px-5 py-3 font-bold">${esc(h.name)}</td>
           <td class="px-4 py-3"><span class="font-mono text-xs bg-slate-100 rounded px-2 py-0.5">${esc(h.code)}</span></td>
+          <td class="px-4 py-3 whitespace-nowrap"><button onclick="toggleHousePlan('${h.id}', '${h.plan === 'full' ? 'free' : 'full'}')" title="Cambiar el plan" class="px-2 py-0.5 rounded-lg text-xs font-bold ${h.plan === 'full' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'}">${h.plan === 'full' ? '⭐ Completo' : 'Gratis'}</button>${h.planSource ? `<span class="block text-[11px] text-slate-400">${esc(h.planSource)}</span>` : ''}</td>
           <td class="px-4 py-3 text-center">${h.members}</td>
           <td class="px-4 py-3 text-center">${h.tasks}</td>
           <td class="px-4 py-3 text-center">${h.shopping}</td>
@@ -272,7 +284,7 @@
             <button onclick="removeHousehold('${h.id}')" class="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-600 font-bold text-xs">Eliminar</button>
           </td>
         </tr>
-      `).join('') || '<tr><td colspan="8" class="px-5 py-8 text-center text-slate-400">No hay casas.</td></tr>'
+      `).join('') || '<tr><td colspan="9" class="px-5 py-8 text-center text-slate-400">No hay casas.</td></tr>'
     }
 
     async function openDetail(id) {
@@ -364,5 +376,6 @@
       else showLogin()
     })()
   </script>
+  <script src="/admin-seo.js"></script>
 </body>
 </html>

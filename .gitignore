@@ -29,16 +29,6 @@ android/
 .agents/
 skills-lock.json
 
-# SPA React anterior (legacy, no usada) — se conserva src/tailwind.css
-src/main.tsx
-src/App.tsx
-src/styles.css
-src/components/
-src/views/
-src/lib/
-src/styles/
-vite.config.ts
-tsconfig.json
 scripts/make-icons.mjs
 
 # sistema y editores

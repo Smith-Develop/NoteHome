@@ -1,7 +1,7 @@
 /* NoteHome service worker · shell offline + notificaciones push */
-const VERSION = 'notehome-v5'
+const VERSION = 'notehome-v7'
 const SHELL = [
-  '/',
+  '/inicio',
   '/index.html',
   '/manifest.webmanifest',
   '/tailwind.css',
@@ -41,6 +41,10 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return
   if (url.pathname.startsWith('/api/')) return
 
+  // Solo las pantallas del panel se guardan para usarlas sin red; las páginas
+  // de la web pública van siempre a la red.
+  const APP_PAGES = ['/inicio', '/compras', '/tareas', '/gastos', '/agenda', '/actividad']
+  if (request.mode === 'navigate' && !APP_PAGES.includes(url.pathname.replace(/\/+$/, ''))) return
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
@@ -49,7 +53,7 @@ self.addEventListener('fetch', (event) => {
           caches.open(VERSION).then((cache) => cache.put('/index.html', copy))
           return response
         })
-        .catch(async () => (await caches.match('/index.html')) || (await caches.match('/'))),
+        .catch(async () => (await caches.match('/index.html')) || (await caches.match('/inicio'))),
     )
     return
   }
@@ -110,7 +114,7 @@ self.addEventListener('push', (event) => {
     badge: data.badge || '/icons/badge-96.png',
     tag: data.tag || 'notehome',
     renotify: true,
-    data: { url: data.url || '/' },
+    data: { url: data.url || '/inicio' },
     vibrate: [18, 40, 18],
   }
   event.waitUntil(self.registration.showNotification(title, options))
@@ -118,7 +122,7 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
-  const target = new URL(event.notification.data?.url || '/', self.location.origin).href
+  const target = new URL(event.notification.data?.url || '/inicio', self.location.origin).href
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {

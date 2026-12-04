@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import crypto from 'node:crypto'
 
 const PORT = 3200 + Math.floor(Math.random() * 500)
 const BASE = `http://127.0.0.1:${PORT}/api`
@@ -24,7 +25,7 @@ const login = (memberId, pin = '1234') => call('/auth/login', { method: 'POST', 
 before(async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'notehome-api-'))
   server = spawn(process.execPath, ['server/index.js'], {
-    env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: dataDir, TZ: 'Europe/Madrid', SUPERADMIN_USER: 'root', SUPERADMIN_PASSWORD: 'clave-de-prueba' },
+    env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: dataDir, TZ: 'Europe/Madrid', SUPERADMIN_USER: 'root', SUPERADMIN_PASSWORD: 'clave-de-prueba', STRIPE_WEBHOOK_SECRET: 'whsec_prueba' },
     stdio: 'ignore',
   })
   for (let i = 0; i < 50; i++) {
@@ -338,4 +339,113 @@ test('ticket: subir una foto, verla y quitarla; no acepta otros archivos', async
   assert.equal((await fetch(url)).status, 401)
   assert.equal((await fetch(url, { method: 'DELETE', headers })).status, 200)
   assert.equal((await fetch(url, { headers })).status, 404)
+})
+
+test('sin conexión: ids del móvil, reintentos sin duplicar y acciones sobre lo creado', async () => {
+  const token = (await login('m_papa')).data.token
+  const bulk = { items: [{ name: 'Mostaza', id: 'c-mostaza0001xyz' }] }
+  assert.equal((await call('/shopping/bulk', { method: 'POST', token, body: bulk })).data.count, 1)
+  const again = await call('/shopping/bulk', { method: 'POST', token, body: bulk })
+  assert.equal(again.status, 200)
+  assert.equal(again.data.count, 0)
+  assert.equal((await call('/shopping/c-mostaza0001xyz/buy', { method: 'POST', token })).status, 200)
+  const items = (await call('/bootstrap', { token })).data.shopping.filter((i) => i.name === 'Mostaza')
+  assert.equal(items.length, 1)
+  assert.equal(items[0].status, 'bought')
+
+  const exp = { id: 'c-gastooffline01', title: 'Pizza', total: 20, splitMode: 'percent', paidBy: 'm_papa', splits: [{ memberId: 'm_papa', value: 50 }, { memberId: 'm_mama', value: 50 }] }
+  assert.equal((await call('/expenses', { method: 'POST', token, body: exp })).status, 201)
+  assert.equal((await call('/expenses', { method: 'POST', token, body: exp })).status, 200)
+  assert.equal((await call('/expenses/c-gastooffline01/paid', { method: 'POST', token, body: { memberId: 'm_mama', paid: true } })).status, 200)
+  const boot = (await call('/bootstrap', { token })).data
+  assert.equal(boot.expenses.filter((e) => e.title === 'Pizza').length, 1)
+  assert.ok(boot.expenses.find((e) => e.id === 'c-gastooffline01').allPaid)
+
+  const ev = { id: 'c-eventooffline1', title: 'Pediatra', date: '2030-01-10' }
+  assert.equal((await call('/events', { method: 'POST', token, body: ev })).status, 201)
+  assert.equal((await call('/events', { method: 'POST', token, body: ev })).status, 200)
+  assert.equal((await call('/bootstrap', { token })).data.events.filter((e) => e.title === 'Pediatra').length, 1)
+  assert.equal((await call('/expenses', { method: 'POST', token, body: { ...exp, id: 'mal-id' } })).status, 201, 'un id con otro formato se ignora')
+})
+
+test('planes: un hogar nuevo es Gratis, tiene límites y el pago lo pasa a Completo', async () => {
+  // (la prueba del límite de creación ya gastó los hogares de esta IP: se crea desde superadmin)
+  const admin = (await adminCall('/login', { method: 'POST', body: { user: 'root', password: 'clave-de-prueba' } })).data.token
+  const created = await adminCall('/households', { method: 'POST', token: admin, body: { name: 'Casa Plan', memberName: 'Ana' } })
+  assert.equal(created.status, 201)
+  const members = (await call('/households/lookup?code=' + created.data.code)).data.members
+  const first = await call('/auth/login', { method: 'POST', body: { code: created.data.code, memberId: members[0].id, pin: created.data.pin } })
+  const token = first.data.token
+  assert.equal((await call('/me', { method: 'PATCH', token, body: { pin: '4826' } })).status, 200)
+  const boot = (await call('/bootstrap', { token })).data
+  assert.equal(boot.plan.plan, 'free')
+  assert.ok(boot.plans.full.priceCents > 0)
+  const papa = (await call('/bootstrap', { token: (await login('m_papa')).data.token })).data
+  assert.equal(papa.plan.plan, 'full', 'las casas de antes quedan con todo')
+
+  const me = boot.me.id
+  const fixed = await call('/fixed-expenses', { method: 'POST', token, body: { title: 'Luz', total: 50, day: 1, everyMonths: 1, splitMode: 'percent', paidBy: me, splits: [{ memberId: me, value: 100 }] } })
+  assert.equal(fixed.status, 402)
+  assert.equal(fixed.data.upgrade, true)
+  assert.equal((await call('/meals', { method: 'PUT', token, body: { date: '2030-01-01', slot: 'cena', title: 'Sopa' } })).status, 402)
+  for (const name of ['Beto', 'Carla', 'Dani']) assert.equal((await call('/members', { method: 'POST', token, body: { name } })).status, 201)
+  assert.equal((await call('/members', { method: 'POST', token, body: { name: 'Eva' } })).status, 402, 'Gratis: hasta 4 personas')
+
+  // Aviso de Stripe: con firma mala se rechaza; con la buena activa el plan una sola vez.
+  const event = JSON.stringify({ type: 'checkout.session.completed', data: { object: { id: 'cs_test_1', payment_status: 'paid', client_reference_id: boot.household.id, amount_total: 1499, currency: 'eur' } } })
+  const t = Math.floor(Date.now() / 1000)
+  const sig = crypto.createHmac('sha256', 'whsec_prueba').update(`${t}.${event}`).digest('hex')
+  const hook = (signature) => fetch(BASE + '/billing/webhook', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Stripe-Signature': signature }, body: event })
+  assert.equal((await hook(`t=${t},v1=${'0'.repeat(64)}`)).status, 400)
+  assert.equal((await hook(`t=${t},v1=${sig}`)).status, 200)
+  assert.equal((await hook(`t=${t},v1=${sig}`)).status, 200)
+  assert.equal((await call('/bootstrap', { token })).data.plan.plan, 'full')
+  assert.equal((await call('/members', { method: 'POST', token, body: { name: 'Eva' } })).status, 201)
+
+  const plans = (await adminCall('/plans', { token: admin })).data
+  assert.equal(plans.payments.filter((p) => p.household === 'Casa Plan').length, 1, 'el mismo pago no se cuenta dos veces')
+  assert.equal((await adminCall(`/households/${boot.household.id}/plan`, { method: 'POST', token: admin, body: { plan: 'free' } })).status, 200)
+  assert.equal((await call('/bootstrap', { token })).data.plan.plan, 'free')
+})
+
+test('web pública: páginas, datos estructurados, sitemap, robots y llms.txt', async () => {
+  const page = async (p) => { const r = await fetch(`http://127.0.0.1:${PORT}${p}`, { redirect: 'manual' }); return { status: r.status, text: await r.text(), headers: r.headers } }
+  const home = await page('/')
+  assert.equal(home.status, 200)
+  assert.match(home.text, /<h1>/)
+  assert.match(home.text, /"@type":"SoftwareApplication"/)
+  assert.match(home.text, /rel="canonical"/)
+  for (const m of home.text.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)) JSON.parse(m[1])
+  const faq = await page('/preguntas-frecuentes')
+  assert.match(faq.text, /"@type":"FAQPage"/)
+  assert.equal((await page('/precios')).status, 200)
+  assert.match((await page('/sitemap.xml')).text, /<loc>http:\/\/127\.0\.0\.1:\d+\/precios<\/loc>/)
+  assert.match((await page('/robots.txt')).text, /Disallow: \/api\//)
+  assert.match((await page('/llms.txt')).text, /## Preguntas frecuentes/)
+  const invite = await page('/?casa=CASA-DEMO')
+  assert.equal(invite.status, 302)
+  assert.equal(invite.headers.get('location'), '/inicio?casa=CASA-DEMO')
+  assert.match((await page('/inicio')).text, /authOverlay/)
+  assert.equal((await page('/no-existe')).status, 404)
+})
+
+test('superadmin: ajustes del sitio, FAQs, IndexNow y auditoría', async () => {
+  const admin = (await adminCall('/login', { method: 'POST', body: { user: 'root', password: 'clave-de-prueba' } })).data.token
+  const site = (await adminCall('/site', { token: admin })).data
+  assert.ok(site.faqs.length >= 8, 'vienen preguntas de serie')
+  assert.equal((await adminCall('/site', { method: 'PUT', token: admin, body: { siteUrl: 'javascript:alert(1)' } })).status, 400)
+  assert.equal((await adminCall('/site', { method: 'PUT', token: admin, body: { ownerName: 'Ana Prueba', contactEmail: 'hola@ejemplo.com', verification: { google: 'abc123' } } })).status, 200)
+  const home = await (await fetch(`http://127.0.0.1:${PORT}/`)).text()
+  assert.match(home, /google-site-verification" content="abc123"/)
+  assert.match(home, /"@type":"Person"/)
+  const key = (await adminCall('/site', { token: admin })).data.site.indexNowKey
+  assert.equal(await (await fetch(`http://127.0.0.1:${PORT}/${key}.txt`)).text(), key)
+
+  const created = await adminCall('/faqs', { method: 'POST', token: admin, body: { question: '¿Pregunta de prueba?', answer: 'Respuesta <b>de</b> prueba.', category: 'Pruebas' } })
+  assert.equal(created.status, 201)
+  const faqHtml = await (await fetch(`http://127.0.0.1:${PORT}/preguntas-frecuentes`)).text()
+  assert.match(faqHtml, /Respuesta &lt;b&gt;de&lt;\/b&gt; prueba/, 'el texto se escapa')
+  const audit = (await adminCall('/seo/audit', { token: admin })).data
+  assert.ok(audit.pages.length >= 6)
+  assert.equal((await adminCall('/seo/indexnow', { method: 'POST', token: admin })).status, 400, 'sin dirección https no se envía')
 })

@@ -4,6 +4,7 @@ import path from 'node:path'
 import { db, uid, nowIso, hashPin, addMemberRow, generateHouseholdCode, addStarterContent, randomPin } from './db.js'
 import { BACKUP_DIR, createBackup, isBackupName, listBackups } from './backup.js'
 import { offsiteEnabled, offsiteStatus } from './offsite.js'
+import { limitStore } from './limits.js'
 
 // Credenciales del superadmin: configurables por entorno. Si no se cambian,
 // se avisa en la consola de arranque (ver server/index.js).
@@ -62,7 +63,7 @@ function sameText(a, b) {
   return crypto.timingSafeEqual(ha, hb)
 }
 
-function adminAuth(req, res, next) {
+export function adminAuth(req, res, next) {
   // Solo por cabecera: un token en la URL acaba en registros e historial.
   const header = req.headers.authorization || ''
   const token = header.startsWith('Bearer ') ? header.slice(7) : ''
@@ -85,11 +86,13 @@ function householdRow(row) {
     shopping: row.shopping,
     expenses: row.expenses,
     lastActivity: row.last_activity,
+    plan: row.plan === 'full' ? 'full' : 'free',
+    planSource: row.plan_source || null,
   }
 }
 
 const HOUSEHOLD_SELECT = `
-  SELECT h.id, h.name, h.code, h.created_at,
+  SELECT h.id, h.name, h.code, h.created_at, h.plan, h.plan_source,
     (SELECT COUNT(*) FROM members m WHERE m.household_id = h.id AND m.active = 1) AS members,
     (SELECT COUNT(*) FROM tasks t WHERE t.household_id = h.id AND t.archived = 0) AS tasks,
     (SELECT COUNT(*) FROM shopping_items s WHERE s.household_id = h.id AND s.status = 'pending') AS shopping,
@@ -102,8 +105,7 @@ const HOUSEHOLD_SELECT = `
 const DEFAULT_PASSWORD_BLOCKED = process.env.NODE_ENV === 'production' && PASSWORD === 'admin'
 
 // Freno a ataques de fuerza bruta: 10 fallos desde la misma IP la bloquean 15 min.
-// shortcut: contador en memoria; pasar a la base de datos si hay varias instancias.
-const adminFails = new Map()
+const adminFails = limitStore('admin')
 
 export function registerAdminRoutes(app) {
   app.post('/api/admin/login', (req, res) => {

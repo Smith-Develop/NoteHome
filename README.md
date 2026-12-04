@@ -80,6 +80,8 @@ Pensado para escalar: la API de superadmin (`/api/admin/*`) es el punto de parti
 | `SUPERADMIN_SECRET` | *(generada)* | Secreto para firmar tokens de superadmin. |
 | `TZ` | `Europe/Madrid` (Docker) | Zona horaria con la que se calcula «hoy» en tareas y recurrencias. |
 | `VAPID_SUBJECT` | `mailto:hola@panelhogar.local` | Contacto de las notificaciones push. |
+| `STRIPE_SECRET_KEY` | *(vacío)* | Clave secreta de Stripe para cobrar el plan Completo (pago único). Sin ella, la app no muestra el botón de pago. |
+| `STRIPE_WEBHOOK_SECRET` | *(vacío)* | Secreto del webhook de Stripe (`/api/billing/webhook`, evento `checkout.session.completed`). |
 | `BACKUP_S3_ENDPOINT` | *(vacío)* | Copia externa: URL de un almacenamiento compatible con S3 (Cloudflare R2, Backblaze B2, AWS S3, MinIO). Sin ella, las copias solo quedan en el servidor. |
 | `BACKUP_S3_BUCKET` | *(vacío)* | Nombre del bucket. |
 | `BACKUP_S3_ACCESS_KEY` / `BACKUP_S3_SECRET_KEY` | *(vacío)* | Claves de acceso con permiso de escritura en el bucket. |

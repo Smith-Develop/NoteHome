@@ -1435,3 +1435,13 @@ html.theme-light .switch::after { background: #fff; box-shadow: 0 1px 3px rgb(30
 .check-field input { width: 1.25rem; height: 1.25rem; accent-color: var(--emerald); }
 .receipt-img { display: block; width: 100%; max-height: 65vh; object-fit: contain; border-radius: 0.9rem; background: rgb(var(--fg-rgb) / 0.06); }
 .btn-wa-mini { width: auto; min-height: 2.4rem; padding: 0 0.8rem; font-size: 0.8rem; }
+
+/* ---- planes ---- */
+.plan-banner { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; width: 100%; margin-bottom: 1rem; padding: 0.8rem 0.95rem; border: 1px solid var(--line-strong); border-radius: 1rem; background: rgb(var(--fg-rgb) / 0.05); color: var(--ink); text-align: start; }
+.plan-banner.is-full { border-color: rgba(46, 213, 115, 0.45); background: rgba(46, 213, 115, 0.08); }
+.plan-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.6rem; }
+.plan-col { padding: 0.75rem; border: 1px solid var(--line); border-radius: 0.9rem; }
+.plan-col.is-current { border-color: var(--emerald); }
+.plan-col ul { margin: 0; padding-left: 1.1rem; color: var(--muted); font-size: 0.8rem; line-height: 1.45; }
+.plan-name { margin: 0 0 0.4rem; color: var(--ink); font-size: 0.9rem; font-weight: 900; }
+@media (max-width: 420px) { .plan-compare { grid-template-columns: 1fr; } }

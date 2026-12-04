@@ -1,0 +1,149 @@
+/* Web pública de Panel Hogar.
+   Idea: la puerta de la nevera. Pared verde salvia, tinta azul marino, la
+   nota amarilla de «lo que falta» sujeta con un imán: es lo único llamativo;
+   el resto es tranquilo y fácil de leer. */
+:root {
+  --wall: #e9eee6;
+  --wall-deep: #dfe6db;
+  --paper: #fbfcf8;
+  --ink: #1d2b44;
+  --ink-soft: #4a5568;
+  --line: #c3cdbf;
+  --note: #ffe680;
+  --note-edge: #e9c94a;
+  --magnet: #2f7d6b;
+  --magnet-dark: #235f51;
+  --focus: #1f6feb;
+  --round: ui-rounded, "SF Pro Rounded", "Nunito", "Arial Rounded MT Bold", "Varela Round", system-ui, sans-serif;
+  --body: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --hand: "Segoe Print", "Bradley Hand", "Chalkboard SE", "Comic Neue", "Marker Felt", cursive;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --wall: #17201c;
+    --wall-deep: #1d2823;
+    --paper: #1f2a25;
+    --ink: #e8eee9;
+    --ink-soft: #b5c0b8;
+    --line: #34443c;
+    --magnet: #4fbf9f;
+    --magnet-dark: #7fd6bd;
+    --focus: #7cb3ff;
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--wall); color: var(--ink); font: 400 1.0625rem/1.65 var(--body); }
+a { color: var(--magnet-dark); text-underline-offset: 0.18em; }
+a:hover { text-decoration-thickness: 2px; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+.skip { position: absolute; left: -999px; top: 0.5rem; padding: 0.5rem 0.8rem; background: var(--paper); color: var(--ink); z-index: 10; }
+.skip:focus { left: 0.5rem; }
+
+h1, h2, h3 { font-family: var(--round); color: var(--ink); line-height: 1.15; letter-spacing: -0.01em; }
+h1 { margin: 0 0 1rem; font-size: clamp(2rem, 5.2vw, 3.3rem); font-weight: 800; }
+h2 { margin: 0 0 0.75rem; font-size: clamp(1.45rem, 3vw, 1.9rem); font-weight: 800; }
+h3 { margin: 0; font-size: 1.1rem; font-weight: 750; }
+p { margin: 0 0 1rem; }
+
+/* ---- cabecera y pie ---- */
+.top { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; max-width: 72rem; margin: 0 auto; padding: 1rem 1.25rem; }
+.brand { display: inline-flex; align-items: center; gap: 0.5rem; color: var(--ink); font: 800 1.2rem var(--round); text-decoration: none; }
+.brand-mark { display: grid; place-items: center; width: 2.2rem; height: 2.2rem; border-radius: 0.7rem; background: var(--note); font-size: 1.15rem; }
+.top nav { display: flex; align-items: center; gap: 0.25rem 1.1rem; flex-wrap: wrap; }
+.top nav a { color: var(--ink); font-weight: 600; text-decoration: none; padding: 0.35rem 0; }
+.top nav a[aria-current="page"] { text-decoration: underline; text-decoration-thickness: 2px; }
+.top nav .nav-app { padding: 0.45rem 0.95rem; border: 2px solid var(--ink); border-radius: 999px; }
+
+.foot { margin-top: 4rem; padding: 2.5rem 1.25rem 2rem; background: var(--wall-deep); }
+.foot-grid { display: flex; justify-content: space-between; gap: 2rem; flex-wrap: wrap; max-width: 72rem; margin: 0 auto; }
+.foot-grid > div { max-width: 28rem; color: var(--ink-soft); font-size: 0.95rem; }
+.foot-brand { color: var(--ink); font: 800 1.1rem var(--round); margin-bottom: 0.3rem; }
+.foot nav { display: grid; gap: 0.35rem; }
+.foot nav a { color: var(--ink); }
+.foot-meta { max-width: 72rem; margin: 1.5rem auto 0; color: var(--ink-soft); font-size: 0.85rem; }
+
+/* ---- botones ---- */
+.btn { display: inline-flex; align-items: center; justify-content: center; min-height: 3rem; padding: 0 1.4rem; border: 2px solid var(--magnet); border-radius: 999px; background: var(--magnet); color: #fff; font: 750 1rem var(--round); text-decoration: none; }
+.btn:hover { background: var(--magnet-dark); border-color: var(--magnet-dark); }
+.btn-quiet { background: transparent; color: var(--ink); border-color: var(--ink); }
+.btn-quiet:hover { background: var(--paper); color: var(--ink); border-color: var(--ink); }
+@media (prefers-color-scheme: dark) { .btn { color: #0f1a16; } .btn:hover { color: #0f1a16; } }
+
+/* ---- portada ---- */
+main { display: block; }
+.hero { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr); gap: 3rem; align-items: center; max-width: 72rem; margin: 0 auto; padding: 2.5rem 1.25rem 3.5rem; }
+.hero-copy { max-width: 38rem; }
+.cta { display: flex; gap: 0.75rem; flex-wrap: wrap; margin: 1.5rem 0 0.75rem; }
+.small { color: var(--ink-soft); font-size: 0.92rem; }
+
+/* La respuesta corta que pueden citar buscadores y asistentes. */
+.answer { max-width: 40rem; font-size: 1.18rem; line-height: 1.6; color: var(--ink); }
+
+/* La nota de la nevera: el único elemento con personalidad propia. */
+.fridge { margin: 0; justify-self: center; width: min(100%, 23rem); }
+.note { position: relative; padding: 2.2rem 1.5rem 1.6rem; background: var(--note); color: #2a2a1f; border-bottom: 4px solid var(--note-edge); border-radius: 2px 2px 6px 6px; box-shadow: 0 18px 30px -18px rgba(29, 43, 68, 0.45); transform: rotate(-1.6deg); }
+.magnet { position: absolute; top: -0.85rem; left: 50%; width: 2.4rem; height: 2.4rem; margin-left: -1.2rem; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #5fb79f, var(--magnet) 60%, #1c4d41); box-shadow: 0 4px 6px rgba(0, 0, 0, 0.25); }
+.note-title { margin: 0 0 0.6rem; font: 700 1.6rem var(--hand); color: #2a2a1f; }
+.demo label { display: block; margin-bottom: 0.35rem; font-size: 0.82rem; color: #4d4a30; }
+.demo-row { display: flex; gap: 0.4rem; }
+.demo input { flex: 1; min-width: 0; min-height: 2.6rem; padding: 0 0.7rem; border: 1px solid #c9ad3a; border-radius: 0.5rem; background: #fffbe0; color: #2a2a1f; font: inherit; font-size: 1rem; }
+.demo button { min-height: 2.6rem; padding: 0 0.9rem; border: 0; border-radius: 0.5rem; background: #2a2a1f; color: #fffbe0; font: 700 0.95rem var(--round); cursor: pointer; }
+.note-list { margin: 1rem 0 0; padding: 0; list-style: none; font: 1.25rem/1.5 var(--hand); }
+.note-list li { display: flex; gap: 0.5rem; padding: 0.15rem 0; border-bottom: 1px dashed rgba(42, 42, 31, 0.2); }
+.note-list li::before { content: attr(data-cat); font-family: var(--body); font-size: 1rem; }
+.note-list li.done { text-decoration: line-through; opacity: 0.55; }
+.note-list li.is-new { animation: pin 0.35s ease-out; }
+@keyframes pin { from { transform: translateY(-6px); opacity: 0; } to { transform: none; opacity: 1; } }
+.fridge figcaption { margin-top: 1.1rem; color: var(--ink-soft); font-size: 0.9rem; text-align: center; }
+
+/* ---- secciones de pregunta y respuesta ---- */
+.qa, .closing, .page { max-width: 46rem; margin: 0 auto; padding: 2.2rem 1.25rem; }
+.qa + .qa { border-top: 1px solid var(--line); }
+.features { display: grid; gap: 1.2rem; margin: 1.2rem 0 0; }
+.features div { padding-left: 1rem; border-left: 3px solid var(--magnet); }
+.features dt { font: 750 1.05rem var(--round); }
+.features dd { margin: 0.2rem 0 0; color: var(--ink-soft); }
+.steps { margin: 1rem 0 0; padding-left: 1.4rem; }
+.steps li { margin-bottom: 0.6rem; padding-left: 0.3rem; }
+.steps li::marker { font: 800 1.1rem var(--round); color: var(--magnet); }
+
+.plans { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.4rem 0 0.6rem; }
+.plan { display: flex; flex-direction: column; padding: 1.4rem; background: var(--paper); border: 1px solid var(--line); border-radius: 0.6rem; }
+.plan-full { border: 2px solid var(--magnet); }
+.plan-price { margin: 0.4rem 0 0.8rem; font: 800 2rem var(--round); }
+.plan-price span { display: block; font: 500 0.9rem var(--body); color: var(--ink-soft); }
+.plan ul { flex: 1; margin: 0 0 1.2rem; padding-left: 1.1rem; color: var(--ink-soft); font-size: 0.97rem; }
+.plan li { margin-bottom: 0.3rem; }
+.note-line { color: var(--ink-soft); font-size: 0.95rem; }
+
+.table-wrap { overflow-x: auto; margin: 1rem 0; -webkit-overflow-scrolling: touch; }
+table { width: 100%; min-width: 34rem; border-collapse: collapse; font-size: 0.95rem; background: var(--paper); }
+caption { padding: 0 0 0.5rem; text-align: start; color: var(--ink-soft); font-size: 0.9rem; }
+th, td { padding: 0.65rem 0.75rem; border-bottom: 1px solid var(--line); text-align: start; vertical-align: top; }
+thead th { font-family: var(--round); font-weight: 750; border-bottom: 2px solid var(--ink); }
+tbody th { font-weight: 600; }
+td:nth-child(2) { font-weight: 700; color: var(--magnet-dark); }
+
+.faq { border-bottom: 1px solid var(--line); }
+.faq summary { display: flex; justify-content: space-between; gap: 1rem; padding: 1rem 0; cursor: pointer; list-style: none; }
+.faq summary::-webkit-details-marker { display: none; }
+.faq summary::after { content: "+"; font: 700 1.4rem/1 var(--round); color: var(--magnet); }
+.faq[open] summary::after { content: "−"; }
+.faq-a { padding-bottom: 0.6rem; color: var(--ink-soft); }
+.toc { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; margin: 0 0 1.5rem; }
+.page section { margin-top: 2rem; }
+.page ul { padding-left: 1.2rem; }
+.legal h2 { font-size: 1.3rem; margin-top: 2rem; }
+.closing { text-align: center; }
+.closing h2 { margin-bottom: 0.4rem; }
+
+@media (max-width: 760px) {
+  .hero { grid-template-columns: minmax(0, 1fr); gap: 2.5rem; padding-top: 1.5rem; }
+  .plans { grid-template-columns: 1fr; }
+  .top nav { gap: 0.25rem 0.9rem; font-size: 0.95rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .note-list li.is-new { animation: none; }
+}

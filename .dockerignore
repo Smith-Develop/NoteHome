@@ -8,4 +8,3 @@ dist
 Dockerfile
 docker-compose.yml
 bubblewrap
-.vite
