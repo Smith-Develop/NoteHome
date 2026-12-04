@@ -1399,3 +1399,21 @@ html.theme-light .shop-check, html.theme-light .item-row.is-bought .shop-check {
 html.theme-light :is(.btn-dark, .fab, .btn-danger, .toast, .toast-action, .bell-dot, .tutorial-btn-primary, .btn-primary-auth, .settings-btn-primary, .auth-icon, .lego-brick, .pin-key.enter) { color: #fff; }
 html.theme-light .toast:not(.toast--ok):not(.toast--error) { background: #2b2950; }
 html.theme-light .switch::after { background: #fff; box-shadow: 0 1px 3px rgb(30 29 59 / 0.3); }
+
+/* ---- iPhone (app instalada) ----
+   En iOS, 100dvh no siempre coincide con la pantalla real cuando la app se
+   abre desde la pantalla de inicio: el menú quedaba flotando con un hueco
+   debajo. El marco se fija a los cuatro bordes y cada barra respeta las
+   zonas seguras (la hora arriba, la barra de inicio abajo). */
+.app-shell { position: fixed; inset: 0; height: auto; }
+.app-header { padding-top: calc(1.1rem + env(safe-area-inset-top, 0px)); padding-left: max(1.1rem, env(safe-area-inset-left, 0px)); padding-right: max(1.1rem, env(safe-area-inset-right, 0px)); }
+/* Con la franja de «sin conexión» arriba, la zona de la hora ya la ocupa ella. */
+.offline-banner:not([hidden]) + .app-header { padding-top: 1.1rem; }
+.bottom-nav { padding-left: max(0.4rem, env(safe-area-inset-left, 0px)); padding-right: max(0.4rem, env(safe-area-inset-right, 0px)); }
+/* El + flota siempre por encima del menú inferior, nunca encima de él. */
+.fab-wrap { bottom: calc(5.4rem + env(safe-area-inset-bottom, 0px)); right: max(1rem, env(safe-area-inset-right, 0px), calc(50% - 240px + 1rem)); }
+.toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
+.sheet-body { padding-bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px)); }
+@media (min-width: 640px) {
+  .fab-wrap { bottom: calc(5.4rem + env(safe-area-inset-bottom, 0px)); }
+}
