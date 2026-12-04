@@ -18,6 +18,7 @@ import {
   logActivity,
   addMemberRow,
   addStarterContent,
+  randomPin,
 } from './db.js'
 import { vapidPublicKey, notifyHouseholdMembers } from './push.js'
 import { registerAdminRoutes, superAdminCredentials } from './admin.js'
@@ -59,7 +60,9 @@ const clean = (value, max = 200) =>
   typeof value === 'string' ? value.trim().replace(/\s+/g, ' ').slice(0, max) : ''
 const cleanMultiline = (value, max = 800) =>
   typeof value === 'string' ? value.trim().slice(0, max) : ''
-const validPin = (pin) => typeof pin === 'string' && /^\d{4,6}$/.test(pin)
+// Todos los PIN son de 4 dígitos.
+const validPin = (pin) => typeof pin === 'string' && /^\d{4}$/.test(pin)
+const PIN_ERROR = 'El PIN debe tener 4 dígitos.'
 const validDate = (value) => typeof value === 'string' && DATE_RE.test(value)
 
 function publicMember(row) {
@@ -74,6 +77,7 @@ function publicMember(row) {
     active: Boolean(row.active),
     lastSeenAt: row.last_seen_at,
     hasPush: Boolean(row.has_push),
+    mustChangePin: Boolean(row.must_change_pin),
   }
 }
 
@@ -119,6 +123,14 @@ function auth(req, res, next) {
     code: session.household_code,
   }
   req.token = token
+  // Con el PIN inicial solo se puede crear el PIN propio (o salir).
+  if (session.must_change_pin) {
+    const allowed =
+      (req.method === 'PATCH' && req.path === '/api/me') ||
+      (req.method === 'POST' && req.path === '/api/auth/logout') ||
+      (req.method === 'GET' && (req.path === '/api/bootstrap' || req.path === '/api/events'))
+    if (!allowed) return res.status(403).json({ error: 'Antes de seguir, crea tu propio PIN.', mustChangePin: true })
+  }
   next()
 }
 
@@ -581,6 +593,8 @@ function householdLookup(code) {
     )
     .all(household.id)
     .map(publicMember)
+    // La pantalla pública de perfiles no necesita saber quién tiene PIN inicial.
+    .map(({ mustChangePin, ...member }) => member)
   return { household: { id: household.id, name: household.name, code: household.code }, members }
 }
 
@@ -598,7 +612,7 @@ app.post('/api/setup', (req, res) => {
 
   if (!householdName) return res.status(400).json({ error: 'Ponle un nombre a tu hogar.' })
   if (!name) return res.status(400).json({ error: 'Escribe tu nombre.' })
-  if (!validPin(pin)) return res.status(400).json({ error: 'El PIN debe tener entre 4 y 6 dígitos.' })
+  if (!validPin(pin)) return res.status(400).json({ error: PIN_ERROR })
 
   const householdId = uid()
   const code = generateHouseholdCode()
@@ -729,13 +743,17 @@ app.patch('/api/me', auth, (req, res) => {
     values.push(req.body.pushEnabled ? 1 : 0)
   }
   if (req.body.pin !== undefined) {
-    if (!validPin(req.body.pin)) return res.status(400).json({ error: 'El PIN debe tener entre 4 y 6 dígitos.' })
-    const row = db.prepare('SELECT pin_salt, pin_hash FROM members WHERE id = ?').get(req.session.id)
-    if (!verifyPin(String(req.body.currentPin || ''), row.pin_salt, row.pin_hash)) {
+    if (!validPin(req.body.pin)) return res.status(400).json({ error: PIN_ERROR })
+    const row = db.prepare('SELECT pin_salt, pin_hash, must_change_pin FROM members WHERE id = ?').get(req.session.id)
+    // Con PIN inicial la sesión ya se validó con él: no se vuelve a pedir.
+    if (!row.must_change_pin && !verifyPin(String(req.body.currentPin || ''), row.pin_salt, row.pin_hash)) {
       return res.status(403).json({ error: 'El PIN actual no es correcto.' })
     }
+    if (row.must_change_pin && verifyPin(req.body.pin, row.pin_salt, row.pin_hash)) {
+      return res.status(400).json({ error: 'Elige un PIN distinto del inicial.' })
+    }
     const { hash, salt } = hashPin(req.body.pin)
-    fields.push('pin_hash = ?', 'pin_salt = ?')
+    fields.push('pin_hash = ?', 'pin_salt = ?', 'must_change_pin = 0')
     values.push(hash, salt)
     db.prepare('DELETE FROM sessions WHERE member_id = ? AND token != ?').run(req.session.id, req.token)
   }
@@ -1504,18 +1522,20 @@ app.get('/api/members', auth, (req, res) => {
 
 app.post('/api/members', auth, adminOnly, (req, res) => {
   const name = clean(req.body.name, 40)
-  const pin = req.body.pin
+  // Si el admin no elige un PIN inicial, se genera uno. La persona tendrá que
+  // cambiarlo al entrar por primera vez.
+  const pin = req.body.pin === undefined || req.body.pin === '' ? randomPin() : req.body.pin
   const role = req.body.role === 'admin' ? 'admin' : 'member'
   const color = COLOR_RE.test(req.body.color || '') ? req.body.color : '#2563EB'
   const avatar = clean(req.body.avatar, 16)
   if (!name) return res.status(400).json({ error: 'Escribe el nombre de la persona.' })
-  if (!validPin(pin)) return res.status(400).json({ error: 'El PIN debe tener entre 4 y 6 dígitos.' })
+  if (!validPin(pin)) return res.status(400).json({ error: PIN_ERROR })
   const duplicate = db
     .prepare('SELECT 1 FROM members WHERE household_id = ? AND active = 1 AND lower(name) = lower(?)')
     .get(req.household.id, name)
   if (duplicate) return res.status(409).json({ error: 'Ya hay alguien con ese nombre en casa.' })
 
-  const memberId = addMemberRow({ householdId: req.household.id, name, role, pin, color, avatar })
+  const memberId = addMemberRow({ householdId: req.household.id, name, role, pin, color, avatar, mustChangePin: true })
   logActivity({
     householdId: req.household.id,
     memberId: req.session.id,
@@ -1524,7 +1544,31 @@ app.post('/api/members', auth, adminOnly, (req, res) => {
     title: `añadió a ${name} a la familia`,
   })
   broadcast(req.household.id)
-  res.status(201).json({ ok: true, id: memberId })
+  res.status(201).json({ ok: true, id: memberId, pin, name, code: req.household.code })
+})
+
+// El admin restablece el PIN de alguien: se genera uno nuevo, se cierran sus
+// sesiones y al entrar tendrá que crear el suyo.
+app.post('/api/members/:id/reset-pin', auth, adminOnly, (req, res) => {
+  const target = db
+    .prepare('SELECT * FROM members WHERE id = ? AND household_id = ? AND active = 1')
+    .get(req.params.id, req.household.id)
+  if (!target) return res.status(404).json({ error: 'Esa persona no está en tu hogar.' })
+  if (target.id === req.session.id) return res.status(400).json({ error: 'Para tu propio PIN usa «Cambiar PIN».' })
+  const pin = randomPin()
+  const { hash, salt } = hashPin(pin)
+  db.prepare('UPDATE members SET pin_hash = ?, pin_salt = ?, must_change_pin = 1 WHERE id = ?').run(hash, salt, target.id)
+  db.prepare('DELETE FROM sessions WHERE member_id = ?').run(target.id)
+  loginFails.delete(target.id)
+  logActivity({
+    householdId: req.household.id,
+    memberId: req.session.id,
+    type: 'member_updated',
+    entityId: target.id,
+    title: `restableció el PIN de ${target.name}`,
+  })
+  broadcast(req.household.id)
+  res.json({ ok: true, pin, name: target.name, code: req.household.code })
 })
 
 app.patch('/api/members/:id', auth, (req, res) => {
@@ -1567,16 +1611,17 @@ app.patch('/api/members/:id', auth, (req, res) => {
     values.push(req.body.role)
   }
   if (req.body.pin !== undefined && req.body.pin !== '') {
-    if (!validPin(req.body.pin)) return res.status(400).json({ error: 'El PIN debe tener entre 4 y 6 dígitos.' })
+    if (!validPin(req.body.pin)) return res.status(400).json({ error: PIN_ERROR })
     if (!isSelf) {
       const { hash, salt } = hashPin(req.body.pin)
-      fields.push('pin_hash = ?', 'pin_salt = ?')
+      fields.push('pin_hash = ?', 'pin_salt = ?', 'must_change_pin = 1')
       values.push(hash, salt)
+      db.prepare('DELETE FROM sessions WHERE member_id = ?').run(target.id)
     } else {
       const check = verifyPin(String(req.body.currentPin || ''), target.pin_salt, target.pin_hash)
       if (!check) return res.status(403).json({ error: 'El PIN actual no es correcto.' })
       const { hash, salt } = hashPin(req.body.pin)
-      fields.push('pin_hash = ?', 'pin_salt = ?')
+      fields.push('pin_hash = ?', 'pin_salt = ?', 'must_change_pin = 0')
       values.push(hash, salt)
     }
   }

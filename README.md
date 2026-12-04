@@ -8,11 +8,11 @@ Es una app completa lista para escalar: **autenticación por PIN**, **creación 
 
 ## Qué incluye
 
-- **Acceso seguro**: código de casa → perfil → PIN (4–6 dígitos, con `scrypt`). Crear un hogar nuevo con un solo paso.
+- **Acceso seguro**: código de casa → perfil → PIN de 4 dígitos (con `scrypt`). El dispositivo recuerda los hogares en los que has entrado. Crear un hogar nuevo con un solo paso.
 - **Compras**: añadir, marcar comprado, deshacer y quitar (cantidad, categoría, urgencia).
 - **Tareas**: puntuales o periódicas, con categoría y visibilidad (toda la familia o solo algunos).
 - **Gastos y facturas**: recurrentes o eventuales, repartidos **por % o €**, reparto equitativo, «marcar pagado», «nuevo ciclo/mes» y edición.
-- **Familia**: añadir/quitar personas, roles de admin y cambio de PIN.
+- **Familia**: añadir/quitar personas, roles de admin, cambio de PIN y restablecer el PIN de otra persona. Al añadir a alguien se genera un PIN inicial y un mensaje de bienvenida para enviar por WhatsApp; la primera vez que entra debe crear su propio PIN.
 - **Tiempo real** (SSE) y **notificaciones push** respetando la visibilidad.
 - **PWA**: instalable, con service worker, offline y notificaciones.
 - **Panel superadmin** (`/admin`): ve todas las casas, sus estadísticas y miembros; puede eliminar una casa entera.

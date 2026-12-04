@@ -144,6 +144,12 @@ CREATE INDEX IF NOT EXISTS idx_expense_splits_expense ON expense_splits(expense_
 
 // Migraciones: añaden columnas nuevas a bases de datos existentes.
 try {
+  // 1 = la persona entra con un PIN inicial dado por un admin y debe crear el suyo.
+  db.exec('ALTER TABLE members ADD COLUMN must_change_pin INTEGER NOT NULL DEFAULT 0')
+} catch {
+  /* la columna ya existe */
+}
+try {
   db.exec("ALTER TABLE members ADD COLUMN avatar TEXT NOT NULL DEFAULT ''")
 } catch {
   /* la columna ya existe */
@@ -335,14 +341,23 @@ export function logActivity({ householdId, memberId, type, entityId = null, titl
   ).run(uid(), householdId, memberId, type, entityId, title, detail, createdAt)
 }
 
-export function addMemberRow({ householdId, name, role = 'member', pin, color = '#2563EB', avatar = '', pushEnabled = 1 }) {
+export function addMemberRow({ householdId, name, role = 'member', pin, color = '#2563EB', avatar = '', pushEnabled = 1, mustChangePin = false }) {
   const { hash, salt } = hashPin(pin)
   const id = uid()
   db.prepare(
-    `INSERT INTO members (id, household_id, name, role, pin_hash, pin_salt, color, avatar, push_enabled, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(id, householdId, name, role, hash, salt, color, avatar, pushEnabled ? 1 : 0, nowIso())
+    `INSERT INTO members (id, household_id, name, role, pin_hash, pin_salt, color, avatar, push_enabled, must_change_pin, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(id, householdId, name, role, hash, salt, color, avatar, pushEnabled ? 1 : 0, mustChangePin ? 1 : 0, nowIso())
   return id
+}
+
+// PIN inicial aleatorio de 4 dígitos (evita los más obvios).
+export function randomPin() {
+  const weak = new Set(['0000', '1111', '1234', '4321', '2222', '9999'])
+  let pin
+  do pin = String(crypto.randomInt(10000)).padStart(4, '0')
+  while (weak.has(pin))
+  return pin
 }
 
 export function addStarterContent(householdId, adminId) {
