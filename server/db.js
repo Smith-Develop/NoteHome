@@ -145,6 +145,27 @@ CREATE TABLE IF NOT EXISTS categories (
   UNIQUE (household_id, kind, slug)
 );
 
+-- Lo que el hogar recuerda de cada producto (categoría, tienda, cantidad y
+-- cuántas veces se ha añadido) para rellenarlo solo la próxima vez.
+CREATE TABLE IF NOT EXISTS product_memory (
+  household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,
+  name TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'otros',
+  store TEXT NOT NULL DEFAULT '',
+  qty REAL NOT NULL DEFAULT 1,
+  unit TEXT NOT NULL DEFAULT 'ud',
+  times INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (household_id, key)
+);
+
+-- Migraciones de datos que solo deben ejecutarse una vez.
+CREATE TABLE IF NOT EXISTS migrations (
+  name TEXT PRIMARY KEY,
+  applied_at TEXT NOT NULL
+);
+
 -- Tiendas guardadas del hogar (no desaparecen al vaciar la lista).
 CREATE TABLE IF NOT EXISTS stores (
   household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
@@ -161,6 +182,22 @@ CREATE INDEX IF NOT EXISTS idx_expense_splits_expense ON expense_splits(expense_
 `)
 
 // Migraciones: añaden columnas nuevas a bases de datos existentes.
+try {
+  // Cantidad de la compra como número + unidad (antes solo texto libre).
+  db.exec('ALTER TABLE shopping_items ADD COLUMN qty REAL NOT NULL DEFAULT 1')
+} catch {
+  /* la columna ya existe */
+}
+try {
+  db.exec("ALTER TABLE shopping_items ADD COLUMN unit TEXT NOT NULL DEFAULT 'ud'")
+} catch {
+  /* la columna ya existe */
+}
+try {
+  db.exec("ALTER TABLE categories ADD COLUMN emoji TEXT NOT NULL DEFAULT ''")
+} catch {
+  /* la columna ya existe */
+}
 try {
   // 1 = la persona entra con un PIN inicial dado por un admin y debe crear el suyo.
   db.exec('ALTER TABLE members ADD COLUMN must_change_pin INTEGER NOT NULL DEFAULT 0')

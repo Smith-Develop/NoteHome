@@ -1,5 +1,5 @@
 /* NoteHome service worker · shell offline + notificaciones push */
-const VERSION = 'notehome-v3'
+const VERSION = 'notehome-v4'
 const SHELL = [
   '/',
   '/index.html',
@@ -7,6 +7,7 @@ const SHELL = [
   '/tailwind.css',
   '/styles.css',
   '/app.js',
+  '/product-dictionary.json',
   '/favicon.svg',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
@@ -56,7 +57,7 @@ self.addEventListener('fetch', (event) => {
   // El código y los estilos de la app van siempre de la red (si hay), para
   // que tras un despliegue no quede una versión vieja que no encaje con el
   // servidor. Sin red, se usa la copia guardada.
-  if (['/app.js', '/styles.css', '/tailwind.css'].includes(url.pathname)) {
+  if (['/app.js', '/styles.css', '/tailwind.css', '/product-dictionary.json'].includes(url.pathname)) {
     event.respondWith(
       fetch(request)
         .then((response) => {

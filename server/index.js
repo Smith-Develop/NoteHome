@@ -22,7 +22,19 @@ import {
 } from './db.js'
 import { vapidPublicKey, notifyHouseholdMembers } from './push.js'
 import { registerAdminRoutes, superAdminCredentials } from './admin.js'
-import { scheduleDailyBackups } from './backup.js'
+import { createBackup, scheduleDailyBackups } from './backup.js'
+import {
+  UNITS,
+  cleanQty,
+  formatQuantity,
+  guessCategory,
+  householdMemory,
+  normUnit,
+  parseQuantityText,
+  productMemory,
+  rememberProduct,
+  runShoppingMigrations,
+} from './shopping.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const app = express()
@@ -45,12 +57,15 @@ app.use((req, res, next) => {
 // las tareas y productos cuando se borra su categoría.
 const DEFAULT_CATEGORIES = {
   task: [
-    ['casa', 'Casa'], ['cocina', 'Cocina'], ['bebe', 'Bebé'], ['escuela', 'Escuela'],
-    ['salud', 'Salud'], ['mascotas', 'Mascotas'], ['compras', 'Compras'], ['otros', 'Otros'],
+    ['casa', 'Casa', '🏠'], ['cocina', 'Cocina', '🍳'], ['bebe', 'Bebé', '👶'], ['escuela', 'Escuela', '🎒'],
+    ['salud', 'Salud', '💊'], ['mascotas', 'Mascotas', '🐾'], ['compras', 'Compras', '🛒'], ['otros', 'Otros', '📦'],
   ],
+  // En el orden en que se suele recorrer el súper (así se ordena la lista).
   shop: [
-    ['frutas', 'Frutas'], ['verduras', 'Verduras'], ['lacteos', 'Lácteos y huevos'], ['panaderia', 'Panadería'],
-    ['carnes', 'Carnes y pescado'], ['bebe', 'Bebé'], ['limpieza', 'Limpieza'], ['despensa', 'Despensa'], ['otros', 'Otros'],
+    ['frutas', 'Frutas', '🍎'], ['verduras', 'Verduras', '🥦'], ['lacteos', 'Lácteos y huevos', '🥛'],
+    ['panaderia', 'Panadería', '🥖'], ['carnes', 'Carne y pescado', '🥩'], ['despensa', 'Despensa', '🫙'],
+    ['congelados', 'Congelados', '🧊'], ['bebidas', 'Bebidas', '🥤'], ['higiene', 'Higiene', '🧴'],
+    ['limpieza', 'Limpieza', '🧽'], ['bebe', 'Bebé', '👶'], ['mascotas', 'Mascotas', '🐾'], ['otros', 'Otros', '📦'],
   ],
 }
 const CATEGORY_KINDS = new Set(['task', 'shop'])
@@ -58,16 +73,16 @@ const CATEGORY_KINDS = new Set(['task', 'shop'])
 function ensureCategories(householdId) {
   const has = db.prepare('SELECT 1 FROM categories WHERE household_id = ? LIMIT 1').get(householdId)
   if (has) return
-  const insert = db.prepare('INSERT OR IGNORE INTO categories (id, household_id, kind, slug, label, position) VALUES (?, ?, ?, ?, ?, ?)')
+  const insert = db.prepare('INSERT OR IGNORE INTO categories (id, household_id, kind, slug, label, emoji, position) VALUES (?, ?, ?, ?, ?, ?, ?)')
   for (const kind of CATEGORY_KINDS) {
-    DEFAULT_CATEGORIES[kind].forEach(([slug, label], i) => insert.run(uid(), householdId, kind, slug, label, i))
+    DEFAULT_CATEGORIES[kind].forEach(([slug, label, emoji], i) => insert.run(uid(), householdId, kind, slug, label, emoji, i))
   }
 }
 
 function householdCategories(householdId, kind) {
   ensureCategories(householdId)
   return db
-    .prepare("SELECT id, slug, label FROM categories WHERE household_id = ? AND kind = ? ORDER BY slug = 'otros', position ASC, label ASC")
+    .prepare("SELECT id, slug, label, emoji FROM categories WHERE household_id = ? AND kind = ? ORDER BY slug = 'otros', position ASC, label ASC")
     .all(householdId, kind)
 }
 
@@ -279,6 +294,8 @@ function serializeItem(item) {
     category: item.category,
     store: stores[0] || item.store || '',
     stores,
+    qty: item.qty || 1,
+    unit: item.unit || 'ud',
     note: item.note,
     priority: Boolean(item.priority),
     status: item.status,
@@ -396,15 +413,13 @@ function bootstrap(req) {
 
   // Productos usados antes en esta casa: sirven de sugerencia para no repetir
   // nombres y para repetir la compra habitual con un toque.
-  const shopSuggestions = db
-    .prepare(
-      `SELECT name, category, quantity, MAX(store) AS store, COUNT(*) AS times, MAX(created_at) AS last_used
-       FROM shopping_items WHERE household_id = ?
-       GROUP BY lower(name)
-       ORDER BY times DESC, last_used DESC LIMIT 40`,
-    )
-    .all(session.household_id)
-    .map((row) => ({ name: row.name, category: row.category, quantity: row.quantity || '', store: row.store || '' }))
+  // «Lo de siempre»: los productos que más veces se han añadido en esta casa.
+  const memory = householdMemory(session.household_id)
+  const shopSuggestions = [...memory]
+    .filter((m) => m.times > 0)
+    .sort((a, b) => b.times - a.times)
+    .slice(0, 40)
+    .map((m) => ({ name: m.name, category: m.category, qty: m.qty, unit: m.unit, quantity: formatQuantity(m.qty, m.unit), store: m.store || '' }))
 
   const storeSet = new Set(
     db.prepare('SELECT name FROM stores WHERE household_id = ?').all(session.household_id).map((row) => row.name),
@@ -532,6 +547,8 @@ function bootstrap(req) {
     tasks,
     shopping: items,
     shopSuggestions,
+    productMemory: memory.map((m) => ({ name: m.name, category: m.category, store: m.store, qty: m.qty, unit: m.unit })),
+    units: UNITS,
     stores,
     categories: {
       task: householdCategories(session.household_id, 'task'),
@@ -1116,42 +1133,68 @@ function pendingNameKeys(householdId, exceptId = null) {
   )
 }
 
-app.post('/api/shopping', auth, (req, res) => {
-  const name = clean(req.body.name, 90)
-  if (!name) return res.status(400).json({ error: '¿Qué hay que comprar?' })
-  const already = pendingNameKeys(req.household.id).has(nameKey(name))
-  if (already) return res.status(409).json({ error: `«${name}» ya está en la lista.` })
-  const quantity = clean(req.body.quantity, 30)
-  const category = categorySlugs(req.household.id, 'shop').has(req.body.category) ? req.body.category : 'otros'
-  const stores = readStores(req.body, clean(req.body.store, 60))
-  const store = stores[0] || ''
-  const note = clean(req.body.note, 160)
-  const priority = req.body.priority ? 1 : 0
+// Lee un producto de la petición. La cantidad llega como número y unidad
+// (qty, unit) o, en clientes antiguos, como texto («2 L»). Sin categoría o
+// sin tienda, se usa lo que recuerda el hogar o el diccionario.
+function readShopItem(source, householdId, shopSlugs) {
+  const name = clean(source.name, 90)
+  let qty
+  let unit
+  if (source.qty !== undefined || source.unit !== undefined) {
+    qty = cleanQty(source.qty)
+    unit = normUnit(source.unit) || 'ud'
+  } else {
+    const parsed = parseQuantityText(clean(source.quantity, 30))
+    qty = parsed.qty
+    unit = parsed.unit
+  }
+  const memory = productMemory(householdId, name)
+  const category = shopSlugs.has(source.category) ? source.category : guessCategory(householdId, name, shopSlugs)
+  let stores = readStores(source, clean(source.store, 60))
+  if (!stores.length && source.stores === undefined && memory?.store) stores = [memory.store]
+  return { name, qty, unit, quantity: formatQuantity(qty, unit), category, stores, store: stores[0] || '' }
+}
+
+function insertShopItem(householdId, memberId, item, { note = '', priority = 0 } = {}) {
   const id = uid()
   db.prepare(
-    `INSERT INTO shopping_items (id, household_id, name, quantity, category, store, stores, note, priority, added_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(id, req.household.id, name, quantity, category, store, JSON.stringify(stores), note, priority, req.session.id, nowIso())
-  rememberStores(req.household.id, stores)
+    `INSERT INTO shopping_items (id, household_id, name, quantity, qty, unit, category, store, stores, note, priority, added_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(id, householdId, item.name, item.quantity, item.qty, item.unit, item.category, item.store, JSON.stringify(item.stores), note, priority, memberId, nowIso())
+  rememberStores(householdId, item.stores)
+  rememberProduct(householdId, item, { count: true })
+  return id
+}
+
+app.post('/api/shopping', auth, (req, res) => {
+  const item = readShopItem(req.body || {}, req.household.id, categorySlugs(req.household.id, 'shop'))
+  if (!item.name) return res.status(400).json({ error: '¿Qué hay que comprar?' })
+  if (pendingNameKeys(req.household.id).has(nameKey(item.name))) {
+    return res.status(409).json({ error: `«${item.name}» ya está en la lista.` })
+  }
+  const id = insertShopItem(req.household.id, req.session.id, item, {
+    note: clean(req.body.note, 160),
+    priority: req.body.priority ? 1 : 0,
+  })
 
   logActivity({
     householdId: req.household.id,
     memberId: req.session.id,
     type: 'item_added',
     entityId: id,
-    title: `añadió «${name}» a la compra`,
+    title: `añadió «${item.name}» a la compra`,
   })
   const recipients = householdMembers(req.household.id)
     .map((m) => m.id)
     .filter((id2) => id2 !== req.session.id)
   notifyHouseholdMembers(recipients, {
     title: 'Añadido a la lista',
-    body: `${req.session.name} añadió «${name}»${quantity ? ` (${quantity})` : ''}.`,
+    body: `${req.session.name} añadió «${item.name}»${item.quantity ? ` (${item.quantity})` : ''}.`,
     url: '/compras',
     tag: `shop-${id}`,
   })
   broadcast(req.household.id)
-  res.status(201).json({ ok: true, id })
+  res.status(201).json({ ok: true, id, category: item.category })
 })
 
 app.post('/api/shopping/bulk', auth, (req, res) => {
@@ -1161,18 +1204,11 @@ app.post('/api/shopping/bulk', auth, (req, res) => {
   const items = []
   for (const entry of raw) {
     const source = typeof entry === 'string' ? { name: entry } : entry || {}
-    const name = clean(source.name, 90)
-    const key = nameKey(name)
-    if (!name || seen.has(key)) continue
+    const item = readShopItem(source, req.household.id, shopSlugs)
+    const key = nameKey(item.name)
+    if (!item.name || seen.has(key)) continue
     seen.add(key)
-    const stores = readStores(source, clean(source.store, 60))
-    items.push({
-      name,
-      quantity: clean(source.quantity, 30),
-      category: shopSlugs.has(source.category) ? source.category : 'otros',
-      stores,
-      store: stores[0] || '',
-    })
+    items.push(item)
     if (items.length >= 30) break
   }
   if (!items.length) return res.status(400).json({ error: 'Escribe al menos un producto.' })
@@ -1181,33 +1217,24 @@ app.post('/api/shopping/bulk', auth, (req, res) => {
   const pendingNames = pendingNameKeys(req.household.id)
   const newItems = items.filter((item) => !pendingNames.has(nameKey(item.name)))
   if (!newItems.length) {
-    return res.status(409).json({ error: 'Esos productos ya están en la lista.' })
+    return res.status(409).json({ error: items.length === 1 ? `«${items[0].name}» ya está en la lista.` : 'Esos productos ya están en la lista.' })
   }
-
-  const insert = db.prepare(
-    `INSERT INTO shopping_items (id, household_id, name, quantity, category, store, stores, note, priority, added_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, '', 0, ?, ?)`,
-  )
-  const now = nowIso()
-  for (const item of newItems) {
-    insert.run(uid(), req.household.id, item.name, item.quantity, item.category, item.store, JSON.stringify(item.stores), req.session.id, now)
-    rememberStores(req.household.id, item.stores)
-  }
+  for (const item of newItems) insertShopItem(req.household.id, req.session.id, item)
 
   const names = newItems.map((item) => item.name)
   logActivity({
     householdId: req.household.id,
     memberId: req.session.id,
     type: 'item_added',
-    title: `añadió ${newItems.length} producto(s) a la compra`,
-    detail: names.slice(0, 3).join(', ') + (names.length > 3 ? '…' : ''),
+    title: newItems.length === 1 ? `añadió «${names[0]}» a la compra` : `añadió ${newItems.length} productos a la compra`,
+    detail: newItems.length === 1 ? '' : names.slice(0, 3).join(', ') + (names.length > 3 ? '…' : ''),
   })
   const recipients = householdMembers(req.household.id)
     .map((m) => m.id)
     .filter((id2) => id2 !== req.session.id)
   notifyHouseholdMembers(recipients, {
     title: 'Añadido a la lista',
-    body: `${req.session.name} añadió ${newItems.length} producto(s): ${names.slice(0, 3).join(', ')}${names.length > 3 ? '…' : ''}.`,
+    body: `${req.session.name} añadió ${names.slice(0, 3).join(', ')}${names.length > 3 ? '…' : ''}.`,
     url: '/compras',
     tag: `shop-bulk-${Date.now()}`,
   })
@@ -1224,7 +1251,17 @@ app.patch('/api/shopping/:id', auth, (req, res) => {
   if (item.status === 'pending' && nameKey(name) !== nameKey(item.name) && pendingNameKeys(req.household.id, item.id).has(nameKey(name))) {
     return res.status(409).json({ error: `«${name}» ya está en la lista.` })
   }
-  const quantity = req.body.quantity !== undefined ? clean(req.body.quantity, 30) : item.quantity
+  let qty = item.qty || 1
+  let unit = item.unit || 'ud'
+  if (req.body.qty !== undefined || req.body.unit !== undefined) {
+    if (req.body.qty !== undefined) qty = cleanQty(req.body.qty, qty)
+    if (req.body.unit !== undefined) unit = normUnit(req.body.unit) || unit
+  } else if (req.body.quantity !== undefined) {
+    const parsed = parseQuantityText(clean(req.body.quantity, 30))
+    qty = parsed.qty
+    unit = parsed.unit
+  }
+  const quantity = formatQuantity(qty, unit)
   const category = categorySlugs(req.household.id, 'shop').has(req.body.category) ? req.body.category : item.category
   let stores
   let store
@@ -1242,9 +1279,11 @@ app.patch('/api/shopping/:id', auth, (req, res) => {
   }
   const note = req.body.note !== undefined ? clean(req.body.note, 160) : item.note
   const priority = req.body.priority !== undefined ? (req.body.priority ? 1 : 0) : item.priority
-  db.prepare('UPDATE shopping_items SET name=?, quantity=?, category=?, store=?, stores=?, note=?, priority=? WHERE id=?').run(
+  db.prepare('UPDATE shopping_items SET name=?, quantity=?, qty=?, unit=?, category=?, store=?, stores=?, note=?, priority=? WHERE id=?').run(
     name,
     quantity,
+    qty,
+    unit,
     category,
     store,
     JSON.stringify(stores),
@@ -1253,6 +1292,8 @@ app.patch('/api/shopping/:id', auth, (req, res) => {
     item.id,
   )
   rememberStores(req.household.id, stores)
+  // Lo corregido se recuerda para la próxima vez que se añada este producto.
+  rememberProduct(req.household.id, { name, category, store, qty, unit })
   broadcast(req.household.id)
   res.json({ ok: true })
 })
@@ -1344,8 +1385,9 @@ app.post('/api/categories', auth, adminOnly, (req, res) => {
     return res.status(409).json({ error: `Ya existe la categoría «${label}».` })
   }
   const slug = 'c_' + crypto.randomBytes(5).toString('hex')
-  db.prepare('INSERT INTO categories (id, household_id, kind, slug, label, position) VALUES (?, ?, ?, ?, ?, ?)').run(
-    uid(), req.household.id, kind, slug, label, existing.length,
+  const emoji = clean(req.body?.emoji, 8) || (kind === 'shop' ? '🛒' : '📌')
+  db.prepare('INSERT INTO categories (id, household_id, kind, slug, label, emoji, position) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+    uid(), req.household.id, kind, slug, label, emoji, existing.length,
   )
   broadcast(req.household.id)
   res.status(201).json({ ok: true, slug })
@@ -1354,13 +1396,13 @@ app.post('/api/categories', auth, adminOnly, (req, res) => {
 app.patch('/api/categories/:id', auth, adminOnly, (req, res) => {
   const category = db.prepare('SELECT * FROM categories WHERE id = ? AND household_id = ?').get(req.params.id, req.household.id)
   if (!category) return res.status(404).json({ error: 'Esa categoría ya no existe.' })
-  const label = clean(req.body?.label, 40)
-  if (!label) return res.status(400).json({ error: 'Escribe el nombre de la categoría.' })
+  const label = clean(req.body?.label, 40) || category.label
+  const emoji = req.body?.emoji !== undefined ? clean(req.body.emoji, 8) : category.emoji
   const duplicate = householdCategories(req.household.id, category.kind).some(
     (c) => c.id !== category.id && c.label.toLocaleLowerCase('es') === label.toLocaleLowerCase('es'),
   )
   if (duplicate) return res.status(409).json({ error: `Ya existe la categoría «${label}».` })
-  db.prepare('UPDATE categories SET label = ? WHERE id = ?').run(label, category.id)
+  db.prepare('UPDATE categories SET label = ?, emoji = ? WHERE id = ?').run(label, emoji, category.id)
   broadcast(req.household.id)
   res.json({ ok: true })
 })
@@ -1915,6 +1957,11 @@ app.use((error, _req, res, _next) => {
   res.status(500).json({ error: 'Algo salió mal. Inténtalo de nuevo.' })
 })
 
+runShoppingMigrations({
+  defaultCategories: DEFAULT_CATEGORIES,
+  uid,
+  onBeforeMigrating: () => console.log(`[notehome] copia antes de migrar: ${createBackup('antes-de-migrar')}`),
+})
 scheduleDailyBackups()
 
 app.listen(PORT, HOST, () => {

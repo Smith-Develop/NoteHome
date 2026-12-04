@@ -1,0 +1,75 @@
+{
+  "_comment": "Palabras sin tildes y en minúscula; vale el comienzo de la palabra (tomate → tomates). Las frases con espacios ganan a las palabras sueltas.",
+  "frutas": [
+    "manzana", "platano", "banana", "naranja", "mandarina", "clementina", "pera", "uva", "fresa", "freson", "kiwi", "limon", "lima",
+    "melon", "sandia", "pina", "aguacate", "mango", "cereza", "melocoton", "nectarina", "albaricoque", "ciruela", "higo", "granada",
+    "papaya", "frambuesa", "arandano", "mora", "pomelo", "coco", "caqui", "chirimoya", "maracuya", "fruta", "macedonia", "datil", "paraguayo"
+  ],
+  "verduras": [
+    "tomate", "lechuga", "cebolla", "cebolleta", "ajo", "patata", "zanahoria", "pimiento", "calabacin", "calabaza", "pepino", "brocoli",
+    "espinaca", "acelga", "judia verde", "judias verdes", "champinon", "seta", "puerro", "berenjena", "coliflor", "col", "repollo",
+    "lombarda", "apio", "rabano", "remolacha", "esparrago", "alcachofa", "maiz dulce", "mazorca", "boniato", "batata", "jengibre",
+    "perejil", "cilantro", "albahaca", "hierbabuena", "rucula", "canonigo", "escarola", "endibia", "verdura", "ensalada", "brote",
+    "guisante fresco", "haba", "nabo", "chalota", "kale"
+  ],
+  "lacteos": [
+    "leche", "yogur", "yogures", "queso", "mantequilla", "margarina", "huevo", "nata", "kefir", "requeson", "cuajada", "natillas",
+    "flan", "arroz con leche", "batido", "leche condensada", "leche evaporada", "mozzarella", "parmesano", "queso rallado", "queso fresco",
+    "burrata", "petit suisse", "bebida de avena", "bebida de soja", "bebida de almendra", "leche sin lactosa"
+  ],
+  "panaderia": [
+    "pan", "baguette", "barra de pan", "chapata", "croissant", "cruasan", "magdalena", "bollo", "bolleria", "tostada", "pan de molde",
+    "pan bimbo", "pan rallado", "picos", "regaña", "colines", "napolitana", "ensaimada", "donut", "bizcocho", "tarta", "empanada",
+    "pan integral", "hogaza", "mollete", "tortita", "wrap", "pan de hamburguesa", "pan de perrito", "pita"
+  ],
+  "carnes": [
+    "pollo", "pechuga", "muslo", "contramuslo", "alitas", "ternera", "cerdo", "carne", "carne picada", "filete", "chuleta", "costilla",
+    "solomillo", "lomo", "jamon", "jamon serrano", "jamon york", "chorizo", "salchichon", "fuet", "salami", "mortadela", "bacon", "beicon",
+    "panceta", "salchicha", "hamburguesa", "albondiga", "pavo", "cordero", "conejo", "morcilla", "embutido", "fiambre", "pescado", "salmon",
+    "merluza", "bacalao", "atun fresco", "bonito", "dorada", "lubina", "sardina", "boqueron", "gamba", "langostino", "mejillon", "almeja",
+    "calamar", "sepia", "pulpo", "rape", "lenguado", "trucha", "caballa", "surimi", "palitos de cangrejo", "marisco"
+  ],
+  "despensa": [
+    "arroz", "pasta", "macarron", "espagueti", "spaghetti", "tallarin", "fideo", "lasana", "canelon", "lenteja", "garbanzo", "alubia",
+    "judia blanca", "aceite", "aceite de oliva", "vinagre", "sal", "azucar", "harina", "levadura", "cafe", "te", "infusion", "manzanilla",
+    "cacao", "colacao", "nesquik", "cereales", "avena", "muesli", "galleta", "atun", "atun en lata", "sardinas en lata", "conserva",
+    "legumbre", "tomate frito", "tomate triturado", "ketchup", "mayonesa", "mostaza", "salsa", "especia", "pimienta", "oregano",
+    "pimenton", "comino", "curry", "caldo", "pastilla de caldo", "miel", "mermelada", "chocolate", "nocilla", "nutella", "crema de cacahuete",
+    "frutos secos", "almendra", "nuez", "nueces", "cacahuete", "pistacho", "anacardo", "pasas", "patatas fritas", "snack", "palomitas",
+    "aceituna", "pepinillo", "cuscus", "quinoa", "pan rallado", "maiz", "sopa", "pure", "gazpacho", "edulcorante", "gelatina", "bizcocho",
+    "barrita", "chicle", "caramelo", "golosina"
+  ],
+  "congelados": [
+    "congelado", "congelada", "helado", "pizza", "guisantes", "guisantes congelados", "verdura congelada", "croqueta", "empanadilla",
+    "lasana congelada", "patatas congeladas", "san jacobo", "varitas de merluza", "palitos de pescado", "hielo", "polo", "nuggets",
+    "rebozado", "menestra"
+  ],
+  "bebidas": [
+    "agua", "agua con gas", "zumo", "refresco", "cocacola", "coca cola", "cola", "fanta", "aquarius", "nestea", "gaseosa", "tonica",
+    "cerveza", "sin alcohol", "vino", "cava", "sidra", "licor", "ron", "ginebra", "whisky", "vermut", "sangria", "bebida isotonica",
+    "bebida energetica", "red bull", "horchata", "limonada", "batido de fruta", "smoothie"
+  ],
+  "higiene": [
+    "champu", "acondicionador", "gel", "gel de ducha", "jabon de manos", "desodorante", "pasta de dientes", "dentifrico", "cepillo de dientes",
+    "enjuague bucal", "colutorio", "hilo dental", "papel higienico", "compresa", "tampon", "salvaslip", "crema", "crema hidratante",
+    "protector solar", "after sun", "maquinilla", "cuchilla", "espuma de afeitar", "colonia", "perfume", "algodon", "bastoncillo",
+    "toallitas desmaquillantes", "desmaquillante", "laca", "gomina", "tinte", "pañuelos", "kleenex", "tiritas", "paracetamol", "ibuprofeno",
+    "medicina", "vitamina", "suero", "preservativo"
+  ],
+  "limpieza": [
+    "detergente", "lejia", "suavizante", "friegasuelos", "lavavajillas", "pastillas lavavajillas", "abrillantador", "bayeta", "estropajo",
+    "limpiador", "limpiacristales", "desengrasante", "quitagrasas", "amoniaco", "salfuman", "bolsas de basura", "bolsa de basura",
+    "papel de cocina", "papel de aluminio", "papel film", "papel de horno", "fregona", "escoba", "recogedor", "guantes", "ambientador",
+    "insecticida", "pinza", "quitamanchas", "jabon de lavadora", "cápsulas de lavadora", "capsulas de lavadora", "servilleta", "vela",
+    "pila", "bombilla", "cerilla", "mechero"
+  ],
+  "bebe": [
+    "panal", "pañal", "toallitas", "toallita", "potito", "biberon", "papilla", "leche de formula", "leche infantil", "tetina", "chupete",
+    "crema del panal", "crema de panal", "colonia infantil", "champu de bebe", "gel de bebe", "cereales de bebe", "yogur infantil"
+  ],
+  "mascotas": [
+    "pienso", "arena para gato", "arena de gato", "comida de gato", "comida para gato", "comida de perro", "comida para perro",
+    "latas de gato", "latas de perro", "premios para perro", "snack para perro", "antiparasitario", "collar antiparasitos", "bolsas para perro",
+    "comida de pez", "alpiste"
+  ]
+}

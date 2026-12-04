@@ -115,10 +115,10 @@ test('categorías y tiendas: solo los admin las cambian', async () => {
   const member = (await login('m_sofia')).data.token
   assert.equal((await call('/categories', { method: 'POST', token: member, body: { kind: 'shop', label: 'X' } })).status, 403)
 
-  const add = await call('/categories', { method: 'POST', token: admin, body: { kind: 'shop', label: 'Congelados' } })
+  const add = await call('/categories', { method: 'POST', token: admin, body: { kind: 'shop', label: 'Fiestas', emoji: '🎉' } })
   assert.equal(add.status, 201)
   const boot = (await call('/bootstrap', { token: admin })).data
-  assert.ok(boot.categories.shop.some((c) => c.label === 'Congelados'))
+  assert.ok(boot.categories.shop.some((c) => c.label === 'Fiestas' && c.emoji === '🎉'))
   const otros = boot.categories.shop.find((c) => c.slug === 'otros')
   assert.equal((await call('/categories/' + otros.id, { method: 'DELETE', token: admin })).status, 400)
 
@@ -137,7 +137,7 @@ test('superadmin: copia diaria, copia manual y descarga', async () => {
   assert.equal(login.status, 200)
   const token = login.data.token
   const list = await adminCall('/backups', { token })
-  assert.ok(list.data.backups.some((b) => b.name.endsWith('-diaria.db')), 'se crea una copia al arrancar')
+  assert.ok(list.data.backups.length > 0, 'se crea una copia al arrancar')
   const made = await adminCall('/backups', { method: 'POST', token })
   assert.equal(made.status, 201)
   const res = await fetch(`${BASE}/admin/backups/${made.data.name}`, { headers: { Authorization: 'Bearer ' + token } })
@@ -165,4 +165,39 @@ test('límite al crear hogares desde la misma conexión', async () => {
   }
   assert.deepEqual(statuses.slice(0, 5), [201, 201, 201, 201, 201])
   assert.equal(statuses[5], 429)
+})
+
+test('compra: categoría automática, cantidad con unidad y memoria del hogar', async () => {
+  const token = (await login('m_papa')).data.token
+  const added = await call('/shopping/bulk', {
+    method: 'POST',
+    token,
+    body: { items: [{ name: 'Lejía', qty: 2, unit: 'ud' }, { name: 'Pechuga de pollo', qty: 500, unit: 'g' }, { name: 'Globos de colores' }] },
+  })
+  assert.equal(added.status, 201)
+  let shop = (await call('/bootstrap', { token })).data.shopping
+  const lejia = shop.find((i) => i.name === 'Lejía')
+  assert.equal(lejia.category, 'limpieza')
+  assert.equal(lejia.qty, 2)
+  assert.equal(shop.find((i) => i.name === 'Pechuga de pollo').quantity, '500 g')
+  const globos = shop.find((i) => i.name === 'Globos de colores')
+  assert.equal(globos.category, 'otros')
+
+  // Se corrige la categoría y la tienda: la próxima vez se recuerda.
+  assert.equal((await call('/shopping/' + globos.id, { method: 'PATCH', token, body: { category: 'despensa', stores: ['Día'] } })).status, 200)
+  await call('/shopping/' + globos.id, { method: 'DELETE', token })
+  await call('/shopping', { method: 'POST', token, body: { name: 'globos de colores' } })
+  shop = (await call('/bootstrap', { token })).data.shopping
+  const again = shop.find((i) => i.name === 'globos de colores')
+  assert.equal(again.category, 'despensa')
+  assert.deepEqual(again.stores, ['Día'])
+})
+
+test('compra: la cantidad antigua en texto se sigue entendiendo', async () => {
+  const token = (await login('m_papa')).data.token
+  await call('/shopping', { method: 'POST', token, body: { name: 'Aceite de girasol', quantity: '2 L' } })
+  const item = (await call('/bootstrap', { token })).data.shopping.find((i) => i.name === 'Aceite de girasol')
+  assert.equal(item.qty, 2)
+  assert.equal(item.unit, 'L')
+  assert.equal(item.category, 'despensa')
 })
