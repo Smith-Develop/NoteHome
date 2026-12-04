@@ -80,6 +80,11 @@ Pensado para escalar: la API de superadmin (`/api/admin/*`) es el punto de parti
 | `SUPERADMIN_SECRET` | *(generada)* | Secreto para firmar tokens de superadmin. |
 | `TZ` | `Europe/Madrid` (Docker) | Zona horaria con la que se calcula «hoy» en tareas y recurrencias. |
 | `VAPID_SUBJECT` | `mailto:hola@panelhogar.local` | Contacto de las notificaciones push. |
+| `BACKUP_S3_ENDPOINT` | *(vacío)* | Copia externa: URL de un almacenamiento compatible con S3 (Cloudflare R2, Backblaze B2, AWS S3, MinIO). Sin ella, las copias solo quedan en el servidor. |
+| `BACKUP_S3_BUCKET` | *(vacío)* | Nombre del bucket. |
+| `BACKUP_S3_ACCESS_KEY` / `BACKUP_S3_SECRET_KEY` | *(vacío)* | Claves de acceso con permiso de escritura en el bucket. |
+| `BACKUP_S3_REGION` | `auto` | Región (R2 usa `auto`; AWS, p. ej. `eu-west-1`). |
+| `BACKUP_S3_PREFIX` | `notehome` | Carpeta dentro del bucket. Allí van `backups/` (cada copia) y `receipts/` (fotos de tickets). |
 
 ---
 

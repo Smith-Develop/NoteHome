@@ -188,6 +188,24 @@ CREATE TABLE IF NOT EXISTS meals (
   UNIQUE (household_id, date, slot)
 );
 
+-- Gastos fijos: plantillas que crean un gasto normal cada mes (o cada N meses).
+CREATE TABLE IF NOT EXISTS fixed_expenses (
+  id TEXT PRIMARY KEY,
+  household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  total REAL NOT NULL DEFAULT 0,
+  day INTEGER NOT NULL DEFAULT 1,
+  every_months INTEGER NOT NULL DEFAULT 1,
+  next_period TEXT NOT NULL,
+  split_mode TEXT NOT NULL DEFAULT 'percent',
+  visibility TEXT NOT NULL DEFAULT 'all',
+  paid_by TEXT,
+  splits TEXT NOT NULL DEFAULT '[]',
+  created_by TEXT NOT NULL,
+  archived INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
 -- Migraciones de datos que solo deben ejecutarse una vez.
 CREATE TABLE IF NOT EXISTS migrations (
   name TEXT PRIMARY KEY,
@@ -228,6 +246,21 @@ try {
 } catch {
   /* la columna ya existe */
 }
+for (const sql of [
+  // Mes al que cuenta el gasto (AAAA-MM), de qué gasto fijo viene y foto del ticket.
+  'ALTER TABLE expenses ADD COLUMN period TEXT',
+  'ALTER TABLE expenses ADD COLUMN fixed_id TEXT',
+  'ALTER TABLE expenses ADD COLUMN receipt TEXT',
+  // Presupuesto mensual del hogar (0 = sin presupuesto).
+  'ALTER TABLE households ADD COLUMN budget REAL NOT NULL DEFAULT 0',
+]) {
+  try {
+    db.exec(sql)
+  } catch {
+    /* la columna ya existe */
+  }
+}
+db.exec('UPDATE expenses SET period = substr(created_at, 1, 7) WHERE period IS NULL')
 try {
   // Recordatorios: hora de la mañana ('' = desactivado) y aviso de la tarde.
   db.exec("ALTER TABLE members ADD COLUMN reminder_morning TEXT NOT NULL DEFAULT '08:30'")

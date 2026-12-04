@@ -1,11 +1,12 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { db, DATA_DIR } from './db.js'
+import { sendOffsite } from './offsite.js'
 
 // Copias de seguridad de la base SQLite dentro de DATA_DIR/backups.
 // `VACUUM INTO` crea una copia coherente aunque la app esté en uso.
-// shortcut: las copias viven en el mismo volumen que la base; para tenerlas
-// fuera del servidor, descargarlas desde /admin o enviarlas a S3 más adelante.
+// Cada copia se sube además al almacenamiento externo si está configurado
+// (variables BACKUP_S3_*, ver offsite.js), para no perderla con el servidor.
 export const BACKUP_DIR = path.join(DATA_DIR, 'backups')
 const KEEP = Math.max(3, Number(process.env.BACKUP_KEEP) || 30)
 const DAILY_MS = 24 * 3600_000
@@ -36,6 +37,7 @@ export function createBackup(reason = 'diaria') {
   // El nombre solo tiene letras, números y guiones: es seguro dentro de la consulta.
   db.exec(`VACUUM INTO '${file}'`)
   pruneBackups()
+  void sendOffsite(`backups/${name}`, fs.readFileSync(file))
   return name
 }
 

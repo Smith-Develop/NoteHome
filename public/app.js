@@ -1228,6 +1228,30 @@ function shopRow(i) {
     </div>`
 }
 
+// Lista pendiente como texto para WhatsApp, por pasillos y con el filtro de tienda puesto.
+function shoppingShareText() {
+  const pending = filterByStore(DATA.shopping.filter((i) => i.status === 'pending'))
+  const cats = DATA.categories?.shop || []
+  const known = new Set(cats.map((c) => c.slug))
+  const lines = [`🛒 *Lista de la compra* · ${DATA.household.name}${storeFilter !== 'all' ? ` (${storeFilter === '__none' ? 'sin tienda' : storeFilter})` : ''}`]
+  for (const c of cats) {
+    const items = pending
+      .filter((i) => (known.has(i.category) ? i.category === c.slug : c.slug === 'otros'))
+      .sort((a, b) => (b.priority - a.priority) || a.name.localeCompare(b.name, 'es'))
+    if (!items.length) continue
+    lines.push('', `${c.emoji || '📦'} *${c.label}*`)
+    for (const i of items) {
+      const qty = qtyLabel(i.qty, i.unit)
+      const note = [itemStores(i).join(', '), i.note].filter(Boolean).join(' · ')
+      lines.push(`• ${qty ? qty + ' ' : ''}${i.name}${i.priority ? ' ❗' : ''}${note ? ` _(${note})_` : ''}`)
+    }
+  }
+  return lines.join('\n')
+}
+function shareShoppingWhatsApp() {
+  window.open(`https://wa.me/?text=${encodeURIComponent(shoppingShareText())}`, '_blank', 'noopener')
+}
+
 function renderShopping() {
   const pending = filterByStore(DATA.shopping.filter((i) => i.status === 'pending'))
   const bought = filterByStore(DATA.shopping.filter((i) => i.status === 'bought'))
@@ -1284,6 +1308,7 @@ function renderShopping() {
           <button type="button" onclick="setShopView('store')" class="${shopView === 'store' ? 'is-active' : ''}" aria-pressed="${shopView === 'store'}">Por tienda</button>
         </div>
         <span class="panel-hint">${pending.length} por comprar</span>
+        ${pending.length ? '<button type="button" class="btn-whatsapp btn-wa-mini" onclick="shareShoppingWhatsApp()" aria-label="Enviar la lista por WhatsApp">📤 WhatsApp</button>' : ''}
       </div>
       ${stores.length ? `
         <div class="chip-row shop-filters" role="group" aria-label="Filtrar por tienda">
@@ -1703,7 +1728,7 @@ function renderExpenses() {
     <section aria-labelledby="expensesTitle">
       <div class="panel-head">
         <h2 class="panel-title" id="expensesTitle">Gastos compartidos</h2>
-        <span class="panel-hint">Añade uno con ＋</span>
+        ${list.length ? '<button type="button" class="mini-btn" onclick="exportExpenses()">📊 Excel</button>' : '<span class="panel-hint">Añade uno con ＋</span>'}
       </div>
       <div class="balance-hero">
         <p>${net > 0.004 ? 'En total te deben' : net < -0.004 ? 'En total debes' : 'Estás en paz con todos'}</p>
@@ -1715,8 +1740,10 @@ function renderExpenses() {
         ${showAllDebts ? others.map(debtRow).join('') : ''}
       </div>
       ${noPayer.length ? `<p class="payer-warning">⚠️ ${noPayer.length === 1 ? 'Un gasto no tiene' : `${noPayer.length} gastos no tienen`} «quién pagó» y no cuenta${noPayer.length === 1 ? '' : 'n'} en el balance. Toca «¿Quién pagó?» para elegirlo.</p>` : ''}
+      ${budgetHtml(list)}
+      ${fixedListHtml()}
       <p class="section-label">Gastos</p>
-      ${list.length === 0 ? '<p class="empty">No hay gastos registrados</p>' : list.map((exp) => expenseCard(exp)).join('')}
+      ${expensesByMonthHtml(list)}
       ${moves.length ? `
         <p class="section-label">Movimientos</p>
         <div class="moves">${moves.map((a) => `<p>💸 <span><strong>${esc(a.memberName)}</strong> ${esc(a.title)} · ${relTime(a.createdAt)}</span></p>`).join('')}</div>` : ''}
@@ -1732,7 +1759,8 @@ function expenseCard(exp) {
   const pct = owed > 0 ? Math.round((back / owed) * 100) : 100
   const sub = [
     exp.paidBy ? `Pagó <strong>${esc(nameOf(exp.paidBy))}</strong>` : '',
-    exp.recurring ? `🔄 ${esc(exp.cycleLabel || 'Se repite')}` : 'Una vez',
+    exp.fixedId ? '🔄 Fijo' : '',
+    exp.hasReceipt ? '🧾 Ticket' : '',
     exp.visibility === 'selected' ? '🔒 Privado' : '',
   ].filter(Boolean).join(' · ')
   return `
@@ -1769,11 +1797,12 @@ function expenseCard(exp) {
                   : `<span class="meta-text">${sp.paid ? '✓ Pagado' : 'Pendiente'}</span>`}
               </div>`
           }).join('')}
-          ${exp.canManage ? `
-            <div class="expense-tools">
-              <button onclick="openExpenseModal('${exp.id}')" class="mini-btn">✎ Editar</button>
-              ${exp.recurring ? `<button onclick="renewExpenseCycle('${exp.id}')" class="cycle-btn">↻ Nuevo periodo</button>` : ''}
-            </div>` : ''}
+          <div class="expense-tools">
+            ${exp.hasReceipt
+              ? `<button onclick="viewReceipt('${exp.id}')" class="mini-btn">🧾 Ver ticket</button>`
+              : `<button onclick="pickReceipt('${exp.id}')" class="mini-btn">📷 Añadir ticket</button>`}
+            ${exp.canManage ? `<button onclick="openExpenseModal('${exp.id}')" class="mini-btn">✎ Editar</button>` : ''}
+          </div>
         </div>` : ''}
     </article>
   `
@@ -1860,32 +1889,189 @@ async function setExpensePayer(expId, memberId) {
   } catch (e) { toast(e.message, 'error') }
 }
 
-// Nuevo periodo de un gasto que se repite: nombre del periodo y quién paga.
-let cycleDraft = null
-function renewExpenseCycle(expId) {
-  const exp = DATA.expenses.find((x) => x.id === expId)
-  if (!exp) return
-  cycleDraft = { id: expId, payer: exp.paidBy || DATA.me.id }
-  renderCycleSheet(exp)
-  openModal('Nuevo periodo')
+// ---- presupuesto, gastos fijos, ticket y Excel ----
+const MONTHS_ES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre']
+function monthLabel(period) {
+  const [y, m] = String(period).split('-').map(Number)
+  const name = MONTHS_ES[m - 1] || ''
+  return `${name.charAt(0).toUpperCase()}${name.slice(1)}${y !== Number(DATA.today.slice(0, 4)) ? ' ' + y : ''}`
 }
-function renderCycleSheet(exp) {
-  $('#modalBody').innerHTML = `
-    <p class="hint" style="margin:0 0 0.7rem;">Todas las partes de «${esc(exp.title)}» volverán a quedar pendientes. Lo pagado queda guardado en Actividad.</p>
-    <label class="field"><span>Nombre del periodo</span><input id="cycleLabel" type="text" maxlength="60" value="${esc(exp.cycleLabel || '')}" placeholder="Ej. Enero" /></label>
-    <p class="field-label">¿Quién paga este periodo?</p>
-    <div class="people-picker">${DATA.members.map((m) => `<button type="button" class="person-chip ${cycleDraft.payer === m.id ? 'is-active' : ''}" aria-pressed="${cycleDraft.payer === m.id}" onclick="cycleDraft.payer='${m.id}'; renderCycleSheet(DATA.expenses.find((x) => x.id === cycleDraft.id))">${avatar(m, 30)}${m.id === DATA.me.id ? 'Yo' : esc(m.name)}</button>`).join('')}</div>
-    <div class="sheet-actions"><button type="button" class="btn-dark" onclick="submitCycle()">Empezar periodo nuevo</button></div>
-  `
+const EVERY_LABEL = { 1: 'Cada mes', 2: 'Cada 2 meses', 3: 'Cada 3 meses', 6: 'Cada 6 meses', 12: 'Cada año' }
+
+function budgetHtml(list) {
+  const month = DATA.today.slice(0, 7)
+  const spent = list.filter((e) => e.period === month).reduce((sum, e) => sum + Number(e.total), 0)
+  const budget = Number(DATA.budget) || 0
+  const pct = budget ? Math.round((spent / budget) * 100) : 0
+  const isAdmin = DATA.me.role === 'admin'
+  if (!budget && !isAdmin && !spent) return ''
+  return `
+    <div class="budget-card">
+      <div class="budget-top">
+        <span>Gastado en ${esc(monthLabel(month).toLowerCase())}</span>
+        <b>${money(spent)}${budget ? ` <small>de ${money0(budget)}</small>` : ''}</b>
+      </div>
+      ${budget ? `
+        <div class="expense-bar budget-bar ${pct > 100 ? 'is-over' : pct >= 85 ? 'is-warn' : ''}" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.min(pct, 100)}" aria-label="Presupuesto usado"><i style="width:${Math.min(pct, 100)}%"></i></div>
+        <p class="expense-progress">${spent > budget ? `⚠️ Te has pasado ${money(spent - budget)}` : `Quedan ${money(budget - spent)} este mes (${pct}% usado)`}</p>` : ''}
+      ${isAdmin ? `<button type="button" class="link-btn" onclick="editBudget()">${budget ? 'Cambiar presupuesto' : 'Poner un presupuesto mensual'}</button>` : ''}
+    </div>`
 }
-async function submitCycle() {
-  const label = ($('#cycleLabel')?.value || '').trim()
+
+async function editBudget() {
+  const value = await askText('Presupuesto mensual', 'Lo que la casa quiere gastar como máximo cada mes. Pon 0 para quitarlo.', { type: 'text', inputmode: 'decimal', value: DATA.budget ? String(DATA.budget).replace('.', ',') : '', placeholder: 'Ej. 1500', maxlength: 12 }, { okLabel: 'Guardar' })
+  if (value === null) return
+  const budget = Number(String(value).replace(/\./g, '').replace(',', '.').replace(/[^\d.]/g, ''))
+  if (!Number.isFinite(budget)) return toast('Escribe un número.', 'error')
+  try { await api('/budget', { method: 'PUT', body: { budget } }); await loadData(); toast(budget ? 'Presupuesto guardado.' : 'Presupuesto quitado.', 'ok') } catch (e) { toast(e.message, 'error') }
+}
+
+function fixedListHtml() {
+  const list = DATA.fixedExpenses || []
+  const rows = list.map((f) => {
+    const sub = [`${EVERY_LABEL[f.everyMonths] || 'Cada mes'}, día ${f.day}`, f.paidBy ? `paga ${esc(nameOf(f.paidBy))}` : '', `próximo: ${esc(monthLabel(f.nextPeriod).toLowerCase())}`].filter(Boolean).join(' · ')
+    return `
+      <button type="button" class="fixed-row" onclick="openFixedModal('${f.id}')">
+        <span class="fixed-copy"><span class="expense-title">🔄 ${esc(f.title)}</span><span class="expense-sub">${sub}</span></span>
+        <span class="expense-total">${money(f.total)}</span>
+      </button>`
+  }).join('')
+  return `
+    <p class="section-label">Gastos fijos</p>
+    ${rows || '<p class="hint" style="padding:0 1rem;margin:0 0 0.4rem;">Alquiler, luz, internet… Apúntalos una vez y se añaden solos cada mes.</p>'}
+    <button type="button" class="list-link" onclick="openExpenseModal(null, true)">+ Añadir gasto fijo</button>`
+}
+
+function expensesByMonthHtml(list) {
+  if (!list.length) return '<p class="empty">No hay gastos registrados</p>'
+  const groups = new Map()
+  for (const exp of list) {
+    if (!groups.has(exp.period)) groups.set(exp.period, [])
+    groups.get(exp.period).push(exp)
+  }
+  return [...groups.entries()]
+    .sort((a, b) => b[0].localeCompare(a[0]))
+    .map(([period, items]) => `
+      <div class="group-head"><b aria-hidden="true">🗓️</b> ${esc(monthLabel(period))} · ${money(items.reduce((sum, e) => sum + Number(e.total), 0))}<i></i></div>
+      ${items.map((exp) => expenseCard(exp)).join('')}`)
+    .join('')
+}
+
+function openFixedModal(id) {
+  const f = (DATA.fixedExpenses || []).find((x) => x.id === id)
+  if (!f) return
+  draft = {
+    fixedId: f.id, title: f.title, total: f.total, repeat: f.everyMonths, day: f.day, startNow: false,
+    splitMode: f.splitMode, visibility: f.visibility, paidBy: f.paidBy || '', canManage: f.canManage,
+    splits: f.splits.map((s) => ({ memberId: s.memberId, value: s.value })),
+  }
+  const equal = makeEqualSplits(draft.splits.map((s) => s.memberId), draft.splitMode, draft.total)
+  draft.custom = draft.splits.some((s, i) => Math.abs(s.value - (equal[i]?.value ?? 0)) > 0.02)
+  renderExpenseModal()
+  openModal('Gasto fijo')
+}
+
+async function removeFixed(id) {
+  const f = (DATA.fixedExpenses || []).find((x) => x.id === id)
+  if (!(await askConfirm(`¿Dejar de repetir «${f ? f.title : 'este gasto'}»?`, 'Los gastos ya apuntados se quedan como están.', { okLabel: 'Dejar de repetir', danger: true }))) return
+  try { await api('/fixed-expenses/' + id, { method: 'DELETE' }); closeModal(); await loadData(); toast('Ya no se repetirá.', 'ok') } catch (e) { toast(e.message, 'error') }
+}
+
+// Foto del ticket: se reduce en el móvil (máx. 1600 px, JPEG) antes de subirla.
+let receiptTarget = null
+function pickReceipt(expId) {
+  receiptTarget = expId
+  let input = document.getElementById('receiptInput')
+  if (!input) {
+    input = document.createElement('input')
+    input.type = 'file'
+    input.accept = 'image/*'
+    input.id = 'receiptInput'
+    input.hidden = true
+    input.onchange = () => { const file = input.files[0]; input.value = ''; if (file) uploadReceipt(receiptTarget, file) }
+    document.body.appendChild(input)
+  }
+  input.click()
+}
+async function shrinkImage(file) {
+  const bitmap = await createImageBitmap(file).catch(() => null)
+  if (!bitmap) return file
+  const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height))
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.round(bitmap.width * scale)
+  canvas.height = Math.round(bitmap.height * scale)
+  canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+  return new Promise((resolve) => canvas.toBlob((blob) => resolve(blob || file), 'image/jpeg', 0.8))
+}
+async function uploadReceipt(expId, file) {
+  toast('Subiendo el ticket…')
   try {
-    await api('/expenses/' + cycleDraft.id + '/cycle', { method: 'POST', body: { cycleLabel: label, paidBy: cycleDraft.payer } })
+    const blob = await shrinkImage(file)
+    const res = await fetch('/api/expenses/' + expId + '/receipt', {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer ' + TOKEN, 'Content-Type': blob.type || 'image/jpeg' },
+      body: blob,
+    }).catch(() => null)
+    if (!res) throw new Error('Sin conexión: el ticket necesita internet para subirse.')
+    if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || 'No se pudo subir el ticket.')
     closeModal()
     await loadData()
-    toast('Nuevo periodo iniciado.', 'ok')
-  } catch (err) { toast(err.message, 'error') }
+    toast('Ticket guardado.', 'ok')
+  } catch (e) { toast(e.message, 'error') }
+}
+async function viewReceipt(expId) {
+  const exp = DATA.expenses.find((x) => x.id === expId)
+  $('#modalBody').innerHTML = '<p class="hint">Cargando el ticket…</p>'
+  openModal(`Ticket · ${exp ? exp.title : ''}`)
+  try {
+    const res = await fetch('/api/expenses/' + expId + '/receipt', { headers: { Authorization: 'Bearer ' + TOKEN } })
+    if (!res.ok) throw new Error('No se pudo cargar el ticket.')
+    const url = URL.createObjectURL(await res.blob())
+    $('#modalBody').innerHTML = `
+      <a href="${url}" target="_blank" rel="noopener"><img class="receipt-img" src="${url}" alt="Foto del ticket de ${esc(exp ? exp.title : '')}" /></a>
+      <div class="sheet-actions">
+        <button type="button" class="btn-ghost" onclick="pickReceipt('${expId}')">📷 Cambiar foto</button>
+        <button type="button" class="btn-ghost" style="color:var(--rose);" onclick="removeReceipt('${expId}')">Quitar ticket</button>
+      </div>`
+  } catch (e) { $('#modalBody').innerHTML = `<p class="hint">${esc(e.message)}</p>` }
+}
+async function removeReceipt(expId) {
+  if (!(await askConfirm('¿Quitar la foto del ticket?', '', { okLabel: 'Quitar', danger: true }))) return
+  try { await api('/expenses/' + expId + '/receipt', { method: 'DELETE' }); closeModal(); await loadData() } catch (e) { toast(e.message, 'error') }
+}
+
+// Excel: CSV con «;» y coma decimal, que Excel en español abre directamente.
+function exportExpenses() {
+  const list = [...DATA.expenses].sort((a, b) => b.period.localeCompare(a.period) || b.createdAt.localeCompare(a.createdAt))
+  if (!list.length) return toast('Todavía no hay gastos que exportar.', 'error')
+  const people = [...DATA.members, ...(DATA.formerMembers || [])].filter((m) => list.some((e) => e.splits.some((s) => s.memberId === m.id)))
+  const num = (n) => (Math.round(Number(n) * 100) / 100).toFixed(2).replace('.', ',')
+  // Comillas siempre, y un apóstrofo delante de =, +, - o @ para que Excel no lo tome como fórmula.
+  const cell = (v) => `"${String(v ?? '').replace(/^([=+\-@])/, "'$1").replace(/"/g, '""')}"`
+  const header = ['Mes', 'Fecha', 'Concepto', 'Importe', 'Pagó', 'Tipo', ...people.map((m) => `Parte de ${m.name}`), 'Pendiente de devolver']
+  const rows = list.map((e) => {
+    const pending = e.splits.filter((s) => !s.paid && s.memberId !== e.paidBy).reduce((sum, s) => sum + euroFor(e, s), 0)
+    return [
+      `${monthLabel(e.period).split(' ')[0]} ${e.period.slice(0, 4)}`, new Date(e.createdAt).toLocaleDateString('es-ES'), e.title, num(e.total),
+      e.paidBy ? memberById(e.paidBy)?.name || '' : '', e.fixedId ? 'Fijo' : 'Puntual',
+      ...people.map((m) => { const s = e.splits.find((x) => x.memberId === m.id); return s ? num(euroFor(e, s)) : '' }),
+      num(pending),
+    ]
+  })
+  const csv = '﻿' + [header, ...rows].map((r) => r.map(cell).join(';')).join('\r\n')
+  const name = `gastos-${(DATA.household?.name || 'casa').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${DATA.today}.csv`
+  const file = new File([csv], name, { type: 'text/csv' })
+  if (window.matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
+    navigator.share({ files: [file], title: 'Gastos' }).catch(() => {})
+    return
+  }
+  const url = URL.createObjectURL(file)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 2000)
+  toast('Descargado. Ábrelo con Excel.', 'ok')
 }
 
 async function removeExpense(expId) {
@@ -2380,11 +2566,11 @@ function openEditTask(id) { openTaskModal(id) }
 // ---- Gasto ----
 // Tres pasos: cuánto, quién pagó y entre quiénes (a partes iguales).
 // «Ajustar partes» abre el reparto por porcentaje o importe.
-function openExpenseModal(expId) {
+function openExpenseModal(expId, fixed = false) {
   const exp = expId ? DATA.expenses.find((x) => x.id === expId) : null
   if (exp) {
     draft = {
-      id: exp.id, title: exp.title, total: exp.total, recurring: exp.recurring, cycleLabel: exp.cycleLabel || '',
+      id: exp.id, title: exp.title, total: exp.total, cycleLabel: exp.cycleLabel || '', fixedOrigin: exp.fixedId,
       splitMode: exp.splitMode, visibility: exp.visibility, paidBy: exp.paidBy || '', canManage: exp.canManage,
       splits: exp.splits.map((s) => ({ memberId: s.memberId, value: s.value })),
     }
@@ -2392,10 +2578,13 @@ function openExpenseModal(expId) {
     draft.custom = draft.splits.some((s, i) => Math.abs(s.value - equal[i].value) > 0.02)
   } else {
     const ids = DATA.members.map((m) => m.id)
-    draft = { title: '', total: '', recurring: false, cycleLabel: '', splitMode: 'percent', visibility: 'all', paidBy: DATA.me.id, custom: false, splits: makeEqualSplits(ids, 'percent', 100) }
+    draft = {
+      title: '', total: '', cycleLabel: '', repeat: fixed ? 1 : 0, day: Number(DATA.today.slice(8, 10)), startNow: true,
+      splitMode: 'percent', visibility: 'all', paidBy: DATA.me.id, custom: false, splits: makeEqualSplits(ids, 'percent', 100),
+    }
   }
   renderExpenseModal()
-  openModal(exp ? 'Editar gasto' : 'Nuevo gasto')
+  openModal(exp ? 'Editar gasto' : fixed ? 'Nuevo gasto fijo' : 'Nuevo gasto')
 }
 
 function makeEqualSplits(ids, mode, total) {
@@ -2442,13 +2631,24 @@ function renderExpenseModal() {
           <span>Cuánto (€)</span>
           <input id="expTotal" type="number" inputmode="decimal" step="0.01" min="0" value="${esc(d.total)}" placeholder="0,00" onchange="expenseTotalChanged()" />
         </label>
+        ${d.id ? '' : `
         <label class="field">
           <span>¿Se repite?</span>
-          <select id="expRec"><option value="false" ${!d.recurring ? 'selected' : ''}>Una vez</option><option value="true" ${d.recurring ? 'selected' : ''}>🔄 Cada mes, bimestre…</option></select>
-        </label>
+          <select id="expRec" onchange="expenseDraftFromForm(); renderExpenseModal()">
+            ${d.fixedId ? '' : `<option value="0" ${!d.repeat ? 'selected' : ''}>Una vez</option>`}
+            ${Object.entries(EVERY_LABEL).map(([k, v]) => `<option value="${k}" ${Number(d.repeat) === Number(k) ? 'selected' : ''}>🔄 ${v}</option>`).join('')}
+          </select>
+        </label>`}
       </div>
+      ${d.repeat ? `
+        <div class="field-row">
+          <label class="field"><span>Día del mes</span><input id="expDay" type="number" inputmode="numeric" min="1" max="31" value="${esc(d.day)}" /></label>
+          ${d.fixedId ? '' : `<label class="check-field"><input id="expStartNow" type="checkbox" ${d.startNow ? 'checked' : ''} /> <span>Apuntar ya el de este mes</span></label>`}
+        </div>
+        <p class="hint" style="margin:0;">${d.fixedId ? 'Los cambios valen para los próximos meses; lo ya apuntado no cambia.' : 'Se apuntará solo ese día, con el mismo reparto, y avisará a la casa.'}</p>` : ''}
+      ${d.fixedOrigin ? '<p class="hint" style="margin:0;">🔄 Viene de un gasto fijo: este cambio solo afecta a este mes.</p>' : ''}
 
-      <p class="field-label">¿Quién lo pagó?</p>
+      <p class="field-label">${d.repeat ? '¿Quién lo paga?' : '¿Quién lo pagó?'}</p>
       <div class="people-picker">
         ${people.map((m) => `<button type="button" class="person-chip ${d.paidBy === m.id ? 'is-active' : ''}" aria-pressed="${d.paidBy === m.id}" onclick="expensePayer('${m.id}')">${avatar(m, 30)}${m.id === DATA.me.id ? 'Yo' : esc(m.name)}</button>`).join('')}
       </div>
@@ -2489,8 +2689,9 @@ function renderExpenseModal() {
         </label>
       ` : ''}
       <div class="sheet-actions">
-        <button onclick="submitExpense()" class="btn-dark">${d.id ? 'Guardar cambios' : 'Apuntar gasto'}</button>
+        ${d.fixedId && !d.canManage ? '<p class="hint">Solo quien lo creó o un administrador puede cambiarlo.</p>' : `<button onclick="submitExpense()" class="btn-dark">${d.id || d.fixedId ? 'Guardar cambios' : d.repeat ? 'Guardar gasto fijo' : 'Apuntar gasto'}</button>`}
         ${d.id && d.canManage ? `<button onclick="removeExpense('${d.id}')" class="btn-ghost" style="color:var(--rose);">Eliminar gasto</button>` : ''}
+        ${d.fixedId && d.canManage ? `<button onclick="removeFixed('${d.fixedId}')" class="btn-ghost" style="color:var(--rose);">Dejar de repetir</button>` : ''}
       </div>
     </div>
   `
@@ -2500,7 +2701,9 @@ function expenseDraftFromForm() {
   if (!draft || !document.getElementById('expTitle')) return
   draft.title = $('#expTitle').value
   draft.total = $('#expTotal').value
-  draft.recurring = $('#expRec').value === 'true'
+  if ($('#expRec')) draft.repeat = Number($('#expRec').value) || 0
+  if ($('#expDay')) draft.day = $('#expDay').value
+  if ($('#expStartNow')) draft.startNow = $('#expStartNow').checked
   if ($('#expVis')) draft.visibility = $('#expVis').value
 }
 function expenseTotalChanged() {
@@ -2546,16 +2749,21 @@ async function submitExpense() {
   const valid = draft.splitMode === 'percent' ? Math.abs(sum - 100) < 0.02 : Math.abs(sum - total) < 0.02
   if (!valid) return toast(draft.splitMode === 'percent' ? 'El reparto debe sumar 100%.' : 'La suma de las partes debe igualar el importe.', 'error')
   const body = {
-    title, total, recurring: draft.recurring,
-    cycleLabel: draft.recurring ? (draft.cycleLabel && draft.cycleLabel !== 'Eventual' ? draft.cycleLabel : 'Mes actual') : 'Eventual',
+    title, total, recurring: false, cycleLabel: draft.cycleLabel || '',
     splitMode: draft.splitMode, visibility: draft.visibility, paidBy: draft.paidBy || '',
     splits: draft.splits.map((s) => ({ memberId: s.memberId, value: Number(s.value) || 0 })),
   }
-  const editing = Boolean(draft.id)
+  const day = Math.round(Number(draft.day))
+  if (draft.repeat && !(day >= 1 && day <= 31)) return toast('El día del mes va del 1 al 31.', 'error')
+  const fixedBody = { ...body, day, everyMonths: draft.repeat, startNow: draft.startNow }
+  const editing = Boolean(draft.id || draft.fixedId)
+  const done = editing ? 'Cambios guardados.' : draft.repeat ? (draft.startNow ? 'Gasto fijo guardado y apuntado el de este mes.' : 'Gasto fijo guardado.') : 'Gasto apuntado.'
   try {
-    if (editing) await api('/expenses/' + draft.id, { method: 'PATCH', body })
+    if (draft.fixedId) await api('/fixed-expenses/' + draft.fixedId, { method: 'PATCH', body: fixedBody })
+    else if (draft.id) await api('/expenses/' + draft.id, { method: 'PATCH', body })
+    else if (draft.repeat) await api('/fixed-expenses', { method: 'POST', body: fixedBody })
     else await api('/expenses', { method: 'POST', body })
-    closeModal(); await loadData(); toast(editing ? 'Gasto actualizado.' : 'Gasto apuntado.', 'ok')
+    closeModal(); await loadData(); toast(done, 'ok')
   } catch (e) { toast(e.message, 'error') }
 }
 

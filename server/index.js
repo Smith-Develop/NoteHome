@@ -19,10 +19,12 @@ import {
   addMemberRow,
   addStarterContent,
   randomPin,
+  DATA_DIR,
 } from './db.js'
 import { vapidPublicKey, notifyHouseholdMembers } from './push.js'
 import { registerAdminRoutes, superAdminCredentials } from './admin.js'
 import { createBackup, scheduleDailyBackups } from './backup.js'
+import { sendOffsite } from './offsite.js'
 import { TIME_RE, buildReminder, startReminders } from './reminders.js'
 import { REPEATS, occursOn } from './calendar.js'
 import {
@@ -37,6 +39,7 @@ import {
   productMemory,
   rememberProduct,
   runShoppingMigrations,
+  runOnce,
 } from './shopping.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -372,6 +375,9 @@ function serializeExpense(expense, session) {
     createdBy: expense.created_by,
     createdAt: expense.created_at,
     paidBy: expense.paid_by || null,
+    period: expense.period || String(expense.created_at).slice(0, 7),
+    fixedId: expense.fixed_id || null,
+    hasReceipt: Boolean(expense.receipt),
     splits,
     allPaid: splits.length > 0 && splits.every((split) => split.paid),
     paidCount: splits.filter((split) => split.paid).length,
@@ -569,6 +575,12 @@ function bootstrap(req) {
       shop: householdCategories(session.household_id, 'shop'),
     },
     expenses,
+    fixedExpenses: db
+      .prepare('SELECT * FROM fixed_expenses WHERE household_id = ? AND archived = 0 ORDER BY day ASC, title ASC')
+      .all(session.household_id)
+      .filter((row) => canSeeFixed(session, row))
+      .map((row) => serializeFixed(row, session)),
+    budget: db.prepare('SELECT budget FROM households WHERE id = ?').get(session.household_id)?.budget || 0,
     balance: pairBalances(expenseRows),
     events: db.prepare('SELECT * FROM events WHERE household_id = ? ORDER BY date ASC, time ASC').all(session.household_id).map((row) => serializeEvent(row, session)),
     meals: db
@@ -1597,6 +1609,7 @@ function persistExpense(input, householdId, createdBy, existingId = null) {
       `INSERT INTO expenses (id, household_id, title, total, recurring, cycle_label, split_mode, visibility, paid_by, created_by, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(id, householdId, input.title, input.total, input.recurring ? 1 : 0, input.cycleLabel, input.splitMode, input.visibility, paidBy, createdBy, nowIso())
+    db.prepare('UPDATE expenses SET period = ? WHERE id = ?').run(dateKey().slice(0, 7), id)
   }
   const insertSplit = db.prepare('INSERT INTO expense_splits (expense_id, member_id, value, paid, paid_at) VALUES (?, ?, ?, ?, ?)')
   for (const split of splits) {
@@ -1850,57 +1863,312 @@ app.post('/api/balance/unsettle', auth, (req, res) => {
   res.json({ ok: true })
 })
 
-app.post('/api/expenses/:id/cycle', auth, (req, res) => {
-  const expense = db
-    .prepare('SELECT * FROM expenses WHERE id = ? AND household_id = ? AND archived = 0')
-    .get(req.params.id, req.household.id)
-  if (!expense) return res.status(404).json({ error: 'Ese gasto ya no existe.' })
-  if (req.session.role !== 'admin' && expense.created_by !== req.session.id) {
-    return res.status(403).json({ error: 'No puedes reiniciar este gasto.' })
-  }
-  if (!expense.recurring) return res.status(400).json({ error: 'Solo los gastos recurrentes tienen ciclos.' })
+/* ---- gastos fijos y presupuesto ---- */
 
-  // Antes de reiniciar, se deja constancia en Actividad de cómo quedó el
-  // periodo que se cierra (quién pagó y quién no).
-  const names = new Map(
-    db.prepare('SELECT id, name FROM members WHERE household_id = ?').all(req.household.id).map((m) => [m.id, m.name]),
-  )
-  const splits = expenseSplitRows(expense.id)
-  const paidNames = splits.filter((s) => s.paid).map((s) => names.get(s.member_id) || 'alguien')
-  const pendingNames = splits.filter((s) => !s.paid).map((s) => names.get(s.member_id) || 'alguien')
-  const summary = [
-    expense.cycle_label ? `${expense.cycle_label}:` : '',
-    paidNames.length ? `pagaron ${paidNames.join(', ')}` : 'nadie pagó',
-    pendingNames.length ? `· quedó pendiente ${pendingNames.join(', ')}` : '· todo pagado',
-  ]
-    .filter(Boolean)
-    .join(' ')
-  const newLabel = clean(req.body?.cycleLabel, 60) || expense.cycle_label
+// Un gasto fijo es una plantilla: cada mes (o cada N meses), a partir de su
+// día, crea un gasto normal con su reparto. Lo ya creado no cambia al editarla.
+const EVERY_MONTHS = new Set([1, 2, 3, 6, 12])
+const MONTH_NAMES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre']
+const monthOf = (key = dateKey()) => key.slice(0, 7)
+function addMonths(period, n) {
+  const [y, m] = period.split('-').map(Number)
+  const d = new Date(y, m - 1 + n, 1, 12)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+}
+function periodLabel(period) {
+  const [y, m] = period.split('-').map(Number)
+  const name = MONTH_NAMES[m - 1] || ''
+  return `${name.charAt(0).toUpperCase()}${name.slice(1)} ${y}`
+}
+const lastDayOf = (period) => {
+  const [y, m] = period.split('-').map(Number)
+  return new Date(y, m, 0).getDate()
+}
 
-  // Quién paga este periodo: el que se indique o el de siempre.
-  const nextPayer = req.body?.paidBy !== undefined ? clean(req.body.paidBy, 80) || null : expense.paid_by
-  const payer = nextPayer && householdMembers(req.household.id).some((m) => m.id === nextPayer) ? nextPayer : null
-  db.prepare('UPDATE expense_splits SET paid = 0, paid_at = NULL WHERE expense_id = ?').run(expense.id)
-  db.prepare('UPDATE expenses SET paid_by = ? WHERE id = ?').run(payer, expense.id)
-  if (payer) {
-    db.prepare('UPDATE expense_splits SET paid = 1, paid_at = ? WHERE expense_id = ? AND member_id = ?').run(nowIso(), expense.id, payer)
+function fixedSplits(row) {
+  try {
+    const list = JSON.parse(row.splits || '[]')
+    return Array.isArray(list) ? list : []
+  } catch {
+    return []
   }
-  db.prepare('UPDATE expenses SET cycle_label = ? WHERE id = ?').run(newLabel, expense.id)
+}
+
+function canSeeFixed(session, row) {
+  if (session.role === 'admin' || row.visibility === 'all') return true
+  return fixedSplits(row).some((s) => s.memberId === session.id)
+}
+
+function serializeFixed(row, session) {
+  return {
+    id: row.id,
+    title: row.title,
+    total: row.total,
+    day: row.day,
+    everyMonths: row.every_months,
+    nextPeriod: row.next_period,
+    splitMode: row.split_mode,
+    visibility: row.visibility,
+    paidBy: row.paid_by || null,
+    splits: fixedSplits(row),
+    canManage: session.role === 'admin' || row.created_by === session.id,
+  }
+}
+
+// Partes de quien sigue en casa. Si alguien se fue, su parte se reparte
+// entre los demás en proporción, para que el reparto siga cuadrando.
+function activeFixedSplits(row) {
+  const active = new Set(householdMembers(row.household_id).map((m) => m.id))
+  const splits = fixedSplits(row).filter((s) => active.has(s.memberId))
+  const target = row.split_mode === 'percent' ? 100 : Number(row.total)
+  const sum = splits.reduce((acc, s) => acc + Number(s.value), 0)
+  if (!splits.length || sum <= 0 || Math.abs(sum - target) <= 0.02) return splits
+  const scaled = splits.map((s) => ({ memberId: s.memberId, value: Math.floor((Number(s.value) * target * 100) / sum) / 100 }))
+  const rest = Math.round((target - scaled.reduce((acc, s) => acc + s.value, 0)) * 100) / 100
+  scaled[0].value = Math.round((scaled[0].value + rest) * 100) / 100
+  return scaled
+}
+
+function createFixedInstance(row, period) {
+  const splits = activeFixedSplits(row)
+  if (!splits.length) return null
+  const input = {
+    title: row.title,
+    total: row.total,
+    recurring: false,
+    cycleLabel: periodLabel(period),
+    splitMode: row.split_mode,
+    visibility: row.visibility,
+    splits,
+    paidBy: row.paid_by,
+  }
+  const id = persistExpense(input, row.household_id, row.created_by)
+  db.prepare('UPDATE expenses SET period = ?, fixed_id = ? WHERE id = ?').run(period, row.id, id)
+  return id
+}
+
+function announceFixed(row, ids, period) {
+  if (!ids.length) return
+  logActivity({
+    householdId: row.household_id,
+    memberId: row.created_by,
+    type: 'expense_created',
+    entityId: ids[ids.length - 1],
+    title: `gasto fijo de ${periodLabel(period).toLowerCase()}: «${row.title}»`,
+    detail: `${Number(row.total).toFixed(2)} €`,
+  })
+  const recipients = expenseRecipients({ id: ids[ids.length - 1], visibility: row.visibility }, { id: null, household_id: row.household_id }, { excludeSelf: false })
+  notifyHouseholdMembers(recipients, {
+    title: 'Gasto fijo del mes',
+    body: `«${row.title}» (${Number(row.total).toFixed(2)} €) ya está apuntado en Gastos.`,
+    url: '/gastos',
+    tag: `fixed-${row.id}`,
+  })
+  broadcast(row.household_id)
+}
+
+// Crea los gastos fijos que tocan: los de meses anteriores que falten (si el
+// servidor estuvo parado) y el de este mes cuando llega su día.
+function runFixedExpenses(today = dateKey()) {
+  const current = monthOf(today)
+  const dayNow = Number(today.slice(8, 10))
+  const rows = db.prepare('SELECT * FROM fixed_expenses WHERE archived = 0 AND next_period <= ?').all(current)
+  for (const row of rows) {
+    let next = row.next_period
+    const created = []
+    let lastPeriod = next
+    for (let guard = 0; next <= current && guard < 24; guard++) {
+      if (next === current && dayNow < Math.min(row.day, lastDayOf(current))) break
+      const id = createFixedInstance(row, next)
+      if (id) created.push(id)
+      lastPeriod = next
+      next = addMonths(next, row.every_months)
+    }
+    if (next !== row.next_period) db.prepare('UPDATE fixed_expenses SET next_period = ? WHERE id = ?').run(next, row.id)
+    announceFixed(row, created, lastPeriod)
+  }
+}
+
+function readFixedInput(body) {
+  const day = Math.min(31, Math.max(1, Math.round(Number(body.day) || 1)))
+  const everyMonths = EVERY_MONTHS.has(Number(body.everyMonths)) ? Number(body.everyMonths) : 1
+  return { ...readExpenseInput(body), day, everyMonths }
+}
+
+function validateFixedInput(input, session) {
+  if (!input.title) return 'Ponle un concepto al gasto.'
+  if (input.total <= 0) return 'El importe total debe ser mayor que cero.'
+  if (input.splits.length === 0) return 'Elige al menos una persona que participe.'
+  if (input.visibility === 'selected' && session.role !== 'admin') return 'Solo los administradores pueden crear gastos privados.'
+  const active = new Set(householdMembers(session.household_id).map((m) => m.id))
+  if (input.splits.some((s) => !active.has(s.memberId))) return 'Solo pueden participar personas que viven en casa.'
+  if (input.paidBy && !active.has(input.paidBy)) return 'Quien paga debe vivir en casa.'
+  return validateExpenseSplit(input)
+}
+
+app.post('/api/fixed-expenses', auth, (req, res) => {
+  const input = readFixedInput(req.body)
+  const error = validateFixedInput(input, req.session)
+  if (error) return res.status(400).json({ error })
+  const current = monthOf()
+  const startNow = req.body.startNow !== false
+  const id = uid()
+  db.prepare(
+    `INSERT INTO fixed_expenses (id, household_id, title, total, day, every_months, next_period, split_mode, visibility, paid_by, splits, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(id, req.household.id, input.title, input.total, input.day, input.everyMonths, startNow ? addMonths(current, input.everyMonths) : addMonths(current, 1),
+    input.splitMode, input.visibility, input.paidBy, JSON.stringify(input.splits), req.session.id, nowIso())
+  const row = db.prepare('SELECT * FROM fixed_expenses WHERE id = ?').get(id)
+  if (startNow) createFixedInstance(row, current)
   logActivity({
     householdId: req.household.id,
     memberId: req.session.id,
-    type: 'expense_cycle',
+    type: 'expense_created',
+    entityId: id,
+    title: `añadió el gasto fijo «${input.title}»`,
+    detail: `${Number(input.total).toFixed(2)} € · ${input.everyMonths === 1 ? 'cada mes' : `cada ${input.everyMonths} meses`}`,
+  })
+  broadcast(req.household.id)
+  res.status(201).json({ ok: true, id })
+})
+
+function manageableFixed(req, res) {
+  const row = db
+    .prepare('SELECT * FROM fixed_expenses WHERE id = ? AND household_id = ? AND archived = 0')
+    .get(req.params.id, req.household.id)
+  if (!row) {
+    res.status(404).json({ error: 'Ese gasto fijo ya no existe.' })
+    return null
+  }
+  if (req.session.role !== 'admin' && row.created_by !== req.session.id) {
+    res.status(403).json({ error: 'Solo quien lo creó o un administrador puede cambiarlo.' })
+    return null
+  }
+  return row
+}
+
+// Cambia los próximos meses; los gastos ya creados se quedan como están.
+app.patch('/api/fixed-expenses/:id', auth, (req, res) => {
+  const row = manageableFixed(req, res)
+  if (!row) return
+  const input = readFixedInput(req.body)
+  const error = validateFixedInput(input, req.session)
+  if (error) return res.status(400).json({ error })
+  db.prepare(
+    `UPDATE fixed_expenses SET title=?, total=?, day=?, every_months=?, split_mode=?, visibility=?, paid_by=?, splits=? WHERE id=?`,
+  ).run(input.title, input.total, input.day, input.everyMonths, input.splitMode, input.visibility, input.paidBy, JSON.stringify(input.splits), row.id)
+  broadcast(req.household.id)
+  res.json({ ok: true })
+})
+
+app.delete('/api/fixed-expenses/:id', auth, (req, res) => {
+  const row = manageableFixed(req, res)
+  if (!row) return
+  db.prepare('UPDATE fixed_expenses SET archived = 1 WHERE id = ?').run(row.id)
+  logActivity({
+    householdId: req.household.id,
+    memberId: req.session.id,
+    type: 'expense_deleted',
+    entityId: row.id,
+    title: `dejó de repetir el gasto fijo «${row.title}»`,
+  })
+  broadcast(req.household.id)
+  res.json({ ok: true })
+})
+
+app.put('/api/budget', auth, adminOnly, (req, res) => {
+  const budget = Math.round(Math.max(0, Number(req.body?.budget) || 0) * 100) / 100
+  if (budget > 10_000_000) return res.status(400).json({ error: 'Ese presupuesto es demasiado alto.' })
+  db.prepare('UPDATE households SET budget = ? WHERE id = ?').run(budget, req.household.id)
+  broadcast(req.household.id)
+  res.json({ ok: true, budget })
+})
+
+// Los gastos «que se repiten» de antes pasan a ser gastos fijos: el gasto
+// actual se queda como el de este mes y la plantilla crea los siguientes.
+function migrateRecurringExpenses() {
+  runOnce('fixed-expenses-v1', () => {
+    const current = monthOf()
+    const rows = db.prepare('SELECT * FROM expenses WHERE recurring = 1 AND archived = 0').all()
+    for (const exp of rows) {
+      const id = uid()
+      const splits = expenseSplitRows(exp.id).map((s) => ({ memberId: s.member_id, value: s.value }))
+      db.prepare(
+        `INSERT INTO fixed_expenses (id, household_id, title, total, day, every_months, next_period, split_mode, visibility, paid_by, splits, created_by, created_at)
+         VALUES (?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(id, exp.household_id, exp.title, exp.total, addMonths(current, 1), exp.split_mode, exp.visibility, exp.paid_by, JSON.stringify(splits), exp.created_by, nowIso())
+      db.prepare('UPDATE expenses SET recurring = 0, fixed_id = ?, period = ? WHERE id = ?').run(id, current, exp.id)
+    }
+  })
+}
+
+/* ---- foto del ticket ---- */
+
+const RECEIPT_DIR = path.join(DATA_DIR, 'receipts')
+const RECEIPT_TYPES = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }
+const RECEIPT_NAME_RE = /^[a-z0-9-]+\.(jpg|png|webp)$/
+
+// Tipo real según los primeros bytes, no según lo que diga el navegador.
+function imageExt(buf) {
+  if (buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpg'
+  if (buf.length > 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'png'
+  if (buf.length > 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return 'webp'
+  return null
+}
+
+function visibleExpense(req, res) {
+  const expense = db
+    .prepare('SELECT * FROM expenses WHERE id = ? AND household_id = ? AND archived = 0')
+    .get(req.params.id, req.household.id)
+  if (!expense || !canSeeExpense(req.session, expense)) {
+    res.status(404).json({ error: 'Ese gasto ya no existe.' })
+    return null
+  }
+  return expense
+}
+
+function removeReceiptFile(name) {
+  if (name && RECEIPT_NAME_RE.test(name)) fs.rmSync(path.join(RECEIPT_DIR, name), { force: true })
+}
+
+app.put('/api/expenses/:id/receipt', auth, express.raw({ type: 'image/*', limit: '4mb' }), (req, res) => {
+  const expense = visibleExpense(req, res)
+  if (!expense) return
+  const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0)
+  const ext = imageExt(buf)
+  if (!ext) return res.status(400).json({ error: 'Sube una foto (JPG, PNG o WebP).' })
+  fs.mkdirSync(RECEIPT_DIR, { recursive: true })
+  const name = `${expense.id.toLowerCase().replace(/[^a-z0-9]/g, '')}-${crypto.randomBytes(4).toString('hex')}.${ext}`
+  fs.writeFileSync(path.join(RECEIPT_DIR, name), buf)
+  db.prepare('UPDATE expenses SET receipt = ? WHERE id = ?').run(name, expense.id)
+  removeReceiptFile(expense.receipt)
+  void sendOffsite(`receipts/${name}`, buf, RECEIPT_TYPES[ext])
+  logActivity({
+    householdId: req.household.id,
+    memberId: req.session.id,
+    type: 'expense_updated',
     entityId: expense.id,
-    title: `cerró el periodo de «${expense.title}» y abrió ${newLabel ? `«${newLabel}»` : 'uno nuevo'}`,
-    detail: summary,
+    title: `añadió el ticket de «${expense.title}»`,
   })
-  const recipients = expenseRecipients(expense, req.session)
-  notifyHouseholdMembers(recipients, {
-    title: 'Nuevo ciclo de gasto',
-    body: `${req.session.name} abrió el nuevo periodo de «${expense.title}».`,
-    url: '/gastos',
-    tag: `expense-${expense.id}-cycle`,
-  })
+  broadcast(req.household.id)
+  res.json({ ok: true })
+})
+
+app.get('/api/expenses/:id/receipt', auth, (req, res) => {
+  const expense = visibleExpense(req, res)
+  if (!expense) return
+  const name = expense.receipt
+  const file = name && RECEIPT_NAME_RE.test(name) ? path.join(RECEIPT_DIR, name) : null
+  if (!file || !fs.existsSync(file)) return res.status(404).json({ error: 'Este gasto no tiene ticket.' })
+  res.set('Cache-Control', 'private, max-age=86400')
+  res.type(RECEIPT_TYPES[name.split('.').pop()]).sendFile(file)
+})
+
+app.delete('/api/expenses/:id/receipt', auth, (req, res) => {
+  const expense = visibleExpense(req, res)
+  if (!expense) return
+  removeReceiptFile(expense.receipt)
+  db.prepare('UPDATE expenses SET receipt = NULL WHERE id = ?').run(expense.id)
   broadcast(req.household.id)
   res.json({ ok: true })
 })
@@ -2348,8 +2616,19 @@ runShoppingMigrations({
   uid,
   onBeforeMigrating: () => console.log(`[notehome] copia antes de migrar: ${createBackup('antes-de-migrar')}`),
 })
+migrateRecurringExpenses()
 scheduleDailyBackups()
 startReminders(reminderContext)
+// Gastos fijos: al arrancar y cada hora.
+const fixedTick = () => {
+  try {
+    runFixedExpenses()
+  } catch (error) {
+    console.error('[notehome] error al crear gastos fijos', error)
+  }
+}
+fixedTick()
+setInterval(fixedTick, 3600_000).unref()
 
 app.listen(PORT, HOST, () => {
   console.log(`\n🏠  Panel Hogar en http://localhost:${PORT}`)

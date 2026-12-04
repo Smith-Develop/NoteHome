@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { db, uid, nowIso, hashPin, addMemberRow, generateHouseholdCode, addStarterContent, randomPin } from './db.js'
 import { BACKUP_DIR, createBackup, isBackupName, listBackups } from './backup.js'
+import { offsiteEnabled, offsiteStatus } from './offsite.js'
 
 // Credenciales del superadmin: configurables por entorno. Si no se cambian,
 // se avisa en la consola de arranque (ver server/index.js).
@@ -221,7 +222,7 @@ export function registerAdminRoutes(app) {
 
   /* ---- copias de seguridad ---- */
   app.get('/api/admin/backups', adminAuth, (_req, res) => {
-    res.json({ backups: listBackups() })
+    res.json({ backups: listBackups(), offsite: { enabled: offsiteEnabled(), ...offsiteStatus } })
   })
 
   app.post('/api/admin/backups', adminAuth, (_req, res) => {

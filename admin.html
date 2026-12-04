@@ -81,6 +81,7 @@
         </div>
         <button onclick="createBackupNow()" class="px-4 py-2 rounded-xl bg-slate-900 text-white font-bold text-sm whitespace-nowrap">Crear copia ahora</button>
       </div>
+      <p id="offsiteStatus" class="px-5 py-3 text-xs text-slate-600 bg-slate-50 border-b border-slate-100"></p>
       <div id="backupRows" class="divide-y divide-slate-100 text-sm"></div>
     </section>
   </div>
@@ -192,7 +193,16 @@
     const size = (n) => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'
     let backups = []
     async function loadBackups() {
-      backups = (await api('/backups')).backups
+      const data = await api('/backups')
+      backups = data.backups
+      const off = data.offsite || {}
+      $('#offsiteStatus').innerHTML = !off.enabled
+        ? '⚠️ Las copias solo están en este servidor. Configura las variables <code>BACKUP_S3_*</code> para guardarlas también fuera.'
+        : off.ok === false
+          ? `❌ Falló la última subida externa (${esc(off.lastName || '')}): ${esc(off.error || '')}`
+          : off.ok
+            ? `☁️ Copia externa activa · última subida ${new Date(off.lastAt).toLocaleString('es-ES')}`
+            : '☁️ Copia externa activa · todavía no se ha subido ninguna desde el último arranque.'
       $('#backupRows').innerHTML = backups.map((b, i) => `
         <div class="flex items-center justify-between gap-3 px-5 py-3">
           <div class="min-w-0">

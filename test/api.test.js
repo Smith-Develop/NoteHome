@@ -286,3 +286,56 @@ test('menú: guardar un plato y pasar sus ingredientes a la compra', async () =>
   assert.equal((await call('/meals/to-shopping', { method: 'POST', token: papa, body: { ids: [meal.id] } })).data.count, 0)
   assert.equal((await call('/meals', { method: 'PUT', token: papa, body: { date: today, slot: 'cena', title: '' } })).data.removed, true)
 })
+
+test('gastos fijos: los de antes se convierten y uno nuevo apunta el de este mes', async () => {
+  const token = (await login('m_papa')).data.token
+  const boot = (await call('/bootstrap', { token })).data
+  const month = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Madrid' }).slice(0, 7)
+  const alquiler = boot.expenses.find((e) => e.id === 'e_alquiler')
+  assert.equal(alquiler.recurring, false)
+  assert.ok(alquiler.fixedId, 'el alquiler pasa a venir de un gasto fijo')
+  assert.ok(boot.fixedExpenses.some((f) => f.id === alquiler.fixedId))
+
+  const body = { title: 'Internet', total: 40, day: 5, everyMonths: 1, splitMode: 'percent', paidBy: 'm_papa', splits: [{ memberId: 'm_papa', value: 50 }, { memberId: 'm_mama', value: 50 }] }
+  const created = await call('/fixed-expenses', { method: 'POST', token, body })
+  assert.equal(created.status, 201)
+  const after = (await call('/bootstrap', { token })).data
+  const instance = after.expenses.find((e) => e.fixedId === created.data.id)
+  assert.equal(instance.period, month)
+  assert.equal(instance.total, 40)
+  assert.ok(after.fixedExpenses.find((f) => f.id === created.data.id).nextPeriod > month)
+
+  const later = await call('/fixed-expenses', { method: 'POST', token, body: { ...body, title: 'Gimnasio', startNow: false } })
+  assert.ok(!(await call('/bootstrap', { token })).data.expenses.some((e) => e.fixedId === later.data.id))
+
+  assert.equal((await call('/fixed-expenses/' + created.data.id, { method: 'DELETE', token })).status, 200)
+  const gone = (await call('/bootstrap', { token })).data
+  assert.ok(!gone.fixedExpenses.some((f) => f.id === created.data.id))
+  assert.ok(gone.expenses.some((e) => e.id === instance.id), 'el gasto ya creado se queda')
+})
+
+test('presupuesto: solo lo cambia un administrador', async () => {
+  const papa = (await login('m_papa')).data.token
+  const tio = (await login('m_tio')).data.token
+  assert.equal((await call('/budget', { method: 'PUT', token: tio, body: { budget: 900 } })).status, 403)
+  assert.equal((await call('/budget', { method: 'PUT', token: papa, body: { budget: 1500.5 } })).status, 200)
+  assert.equal((await call('/bootstrap', { token: tio })).data.budget, 1500.5)
+})
+
+test('ticket: subir una foto, verla y quitarla; no acepta otros archivos', async () => {
+  const token = (await login('m_papa')).data.token
+  const url = BASE + '/expenses/e_alquiler/receipt'
+  const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(100, 1)])
+  const headers = { Authorization: 'Bearer ' + token }
+  const bad = await fetch(url, { method: 'PUT', headers: { ...headers, 'Content-Type': 'image/jpeg' }, body: Buffer.from('<html>no</html>') })
+  assert.equal(bad.status, 400)
+  const ok = await fetch(url, { method: 'PUT', headers: { ...headers, 'Content-Type': 'image/jpeg' }, body: jpeg })
+  assert.equal(ok.status, 200)
+  assert.equal((await call('/bootstrap', { token })).data.expenses.find((e) => e.id === 'e_alquiler').hasReceipt, true)
+  const got = await fetch(url, { headers })
+  assert.equal(got.headers.get('content-type'), 'image/jpeg')
+  assert.deepEqual(Buffer.from(await got.arrayBuffer()), jpeg)
+  assert.equal((await fetch(url)).status, 401)
+  assert.equal((await fetch(url, { method: 'DELETE', headers })).status, 200)
+  assert.equal((await fetch(url, { headers })).status, 404)
+})

@@ -543,7 +543,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   margin-top: 0.65rem; padding-top: 0.55rem; border-top: 1px solid var(--line);
   font-size: 0.66rem; color: var(--muted); font-weight: 600;
 }
-.cycle-btn { padding: 0.32rem 0.65rem; border: 1px solid rgba(255, 159, 67, 0.35); border-radius: 0.65rem; background: var(--amber-soft); color: var(--amber-text); font-size: 0.66rem; font-weight: 800; }
 
 /* ---- actividad ---- */
 .activity-item {
@@ -1287,7 +1286,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .expense-progress { margin: 0; color: var(--muted-2); font-size: 0.74rem; font-weight: 700; }
 .expense-shares { margin-top: 0.5rem; }
 .expense-tools { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.7rem; }
-.expense-tools .mini-btn, .expense-tools .cycle-btn { min-height: 2.5rem; padding: 0 0.9rem; font-size: 0.8rem; }
+.expense-tools .mini-btn { min-height: 2.5rem; padding: 0 0.9rem; font-size: 0.8rem; }
 .chip-filter.is-warning { margin-top: 0.6rem; border-color: rgba(255, 184, 112, 0.6); color: var(--amber-text); }
 .moves { padding: 0 1rem; }
 .moves p { display: flex; gap: 0.5rem; margin: 0; padding: 0.6rem 0; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 0.82rem; }
@@ -1417,3 +1416,22 @@ html.theme-light .switch::after { background: #fff; box-shadow: 0 1px 3px rgb(30
 @media (min-width: 640px) {
   .fab-wrap { bottom: calc(5.4rem + env(safe-area-inset-bottom, 0px)); }
 }
+
+/* ---- presupuesto, gastos fijos, ticket y WhatsApp ---- */
+.panel-head .mini-btn { min-height: 2.4rem; padding: 0 0.8rem; font-size: 0.8rem; }
+.budget-card { margin: 0.8rem 1rem 0; padding: 0.85rem 0.95rem; border: 1px solid var(--line); border-radius: 1rem; background: rgb(var(--fg-rgb) / 0.04); }
+.budget-top { display: flex; align-items: baseline; justify-content: space-between; gap: 0.6rem; color: var(--muted); font-size: 0.85rem; font-weight: 700; }
+.budget-top b { color: var(--ink); font-size: 1.1rem; font-weight: 900; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.budget-top small { color: var(--muted); font-size: 0.8rem; font-weight: 700; }
+.budget-bar { height: 8px; }
+.budget-bar.is-warn i { background: var(--amber); }
+.budget-bar.is-over i { background: var(--rose); }
+.budget-card .link-btn { margin-top: 0.4rem; }
+.fixed-row { display: flex; align-items: center; justify-content: space-between; gap: 0.7rem; width: 100%; min-height: 3.6rem; padding: 0.65rem 1rem; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--ink); text-align: start; }
+.fixed-row:first-of-type { border-top: 1px solid var(--line); }
+.fixed-copy { min-width: 0; }
+.fixed-copy .expense-title { display: block; margin: 0; }
+.check-field { display: flex; align-items: center; gap: 0.5rem; align-self: end; min-height: 2.9rem; color: var(--ink); font-size: 0.85rem; font-weight: 700; }
+.check-field input { width: 1.25rem; height: 1.25rem; accent-color: var(--emerald); }
+.receipt-img { display: block; width: 100%; max-height: 65vh; object-fit: contain; border-radius: 0.9rem; background: rgb(var(--fg-rgb) / 0.06); }
+.btn-wa-mini { width: auto; min-height: 2.4rem; padding: 0 0.8rem; font-size: 0.8rem; }

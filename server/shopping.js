@@ -157,7 +157,7 @@ export function householdMemory(householdId, limit = 400) {
 /* ---------- migraciones de datos (una sola vez) ---------- */
 
 let beforeMigrating = null
-function runOnce(name, fn) {
+export function runOnce(name, fn) {
   if (db.prepare('SELECT 1 FROM migrations WHERE name = ?').get(name)) return
   // Antes de la primera migración pendiente se guarda una copia de seguridad.
   if (beforeMigrating) {
