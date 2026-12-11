@@ -465,3 +465,27 @@ test('comparador de precios: ajustes del hogar y ordenar la lista por supermerca
   assert.deepEqual(after.stores, ['Dia'])
   assert.equal((await call('/prices/pick', { method: 'PUT', token, body: { chain: 'lidl', name: 'leche', sku: '1' } })).status, 400)
 })
+
+test('modo «De compras»: tarjetas por tienda, precio pagado y aviso final', async () => {
+  const token = (await login('m_papa')).data.token
+  await call('/shopping/bulk', { method: 'POST', token, body: { items: [{ name: 'Café molido', category: 'despensa', stores: ['Lidl'] }, { name: 'Sal fina', category: 'despensa' }] } })
+  const session = (await call('/prices/session?store=Lidl', { token })).data
+  assert.equal(session.store, 'Lidl')
+  const cafe = session.items.find((i) => i.name === 'Café molido')
+  assert.equal(cafe.here, true)
+  assert.ok(session.items.findIndex((i) => !i.here) === -1 || session.items.findIndex((i) => !i.here) > session.items.indexOf(cafe), 'lo de otra tienda va al final')
+  assert.equal(cafe.price, null, 'sin datos de esa tienda todavía')
+
+  assert.equal((await call(`/shopping/${cafe.id}/buy`, { method: 'POST', token, body: { price: 3.49, qty: 2, store: 'Lidl', quiet: true } })).status, 200)
+  const bought = (await call('/bootstrap', { token })).data.shopping.find((i) => i.id === cafe.id)
+  assert.equal(bought.status, 'bought')
+  assert.equal(bought.qty, 2)
+
+  await call('/shopping/bulk', { method: 'POST', token, body: { items: [{ name: 'Café molido', category: 'despensa' }] } })
+  const again = (await call('/prices/session?store=lidl', { token })).data.items.find((i) => i.name === 'Café molido')
+  assert.equal(again.price, 3.49, 'la próxima vez sale lo que pagasteis')
+  assert.equal(again.priceSource, 'paid')
+
+  assert.equal((await call('/shopping/trip', { method: 'POST', token, body: { store: 'Lidl', count: 1, total: 6.98 } })).status, 200)
+  assert.equal((await call('/shopping/trip', { method: 'POST', token, body: { store: 'Lidl', count: 0 } })).status, 400)
+})

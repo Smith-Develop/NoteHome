@@ -47,6 +47,18 @@ CREATE TABLE IF NOT EXISTS price_picks (
   sku TEXT NOT NULL,
   PRIMARY KEY (household_id, item_key, chain)
 );`)
+// Precios que la casa paga de verdad en la tienda (modo «De compras»). Solo
+// los usa esa casa; mandan sobre el precio online durante 60 días.
+db.exec(`CREATE TABLE IF NOT EXISTS observed_prices (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+  store TEXT NOT NULL,
+  item_key TEXT NOT NULL,
+  name TEXT NOT NULL,
+  price REAL NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_observed_lookup ON observed_prices(household_id, store, item_key, created_at);`)
 try {
   // Pasillo de la app (frutas, lácteos…) de cada producto, para explorar las tiendas.
   db.exec('ALTER TABLE market_prices ADD COLUMN cat TEXT')
@@ -275,6 +287,30 @@ export function bestPlan(items, chains, maxStores = 2) {
   return { best, singles }
 }
 
+/* ---------------- precios pagados ---------------- */
+
+const OBSERVED_DAYS = 60
+// «Mercadona» → mercadona; cualquier otra tienda → «tienda:lidl».
+export function storeKey(store) {
+  const s = normText(store)
+  const chain = Object.entries(CHAINS).find(([id, c]) => id === s || normText(c.label) === s)
+  return chain ? chain[0] : s ? 'tienda:' + s : ''
+}
+export function recordObservedPrice({ householdId, store, name, price }) {
+  const key = storeKey(store)
+  const k = itemKey(name)
+  const value = Math.round(Number(price) * 100) / 100
+  if (!key || !k || !(value > 0 && value < 1000)) return false
+  db.prepare('INSERT INTO observed_prices (household_id, store, item_key, name, price, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(householdId, key, k, String(name).slice(0, 120), value, nowIso())
+  return true
+}
+export function observedPrice(householdId, store, name) {
+  const since = new Date(Date.now() - OBSERVED_DAYS * 86400_000).toISOString()
+  return db
+    .prepare('SELECT price, created_at FROM observed_prices WHERE household_id = ? AND store = ? AND item_key = ? AND created_at >= ? ORDER BY created_at DESC LIMIT 1')
+    .get(householdId, storeKey(store), itemKey(name), since) || null
+}
+
 /* ---------------- ajustes del hogar ---------------- */
 
 // Mercadona cambia precios por zona; OpenCesta publica cuatro. Se elige la más
@@ -390,7 +426,7 @@ export function schedulePriceImports() {
 
 export function registerPriceRoutes(app, { auth, adminAuth, broadcast, clean }) {
   const pendingItems = (householdId) =>
-    db.prepare("SELECT id, name, qty, unit FROM shopping_items WHERE household_id = ? AND status = 'pending' ORDER BY created_at ASC").all(householdId)
+    db.prepare("SELECT id, household_id, name, qty, unit, category, stores FROM shopping_items WHERE household_id = ? AND status = 'pending' ORDER BY created_at ASC").all(householdId)
   const picksFor = (householdId) => {
     const map = new Map()
     for (const p of db.prepare('SELECT * FROM price_picks WHERE household_id = ?').all(householdId)) map.set(`${p.item_key}|${p.chain}`, p.sku)
@@ -401,7 +437,12 @@ export function registerPriceRoutes(app, { auth, adminAuth, broadcast, clean }) 
     const pickedSku = picks.get(`${itemKey(item.name)}|${chain}`)
     if (pickedSku === '-') return { none: true }
     const product = (pickedSku && rowsFor(chain, zone).find((p) => p.sku === pickedSku)) || candidates(chain, zone, item.name, 1)[0]
-    return product ? { ...publicProduct(product, item.qty, item.unit), picked: Boolean(pickedSku) } : null
+    if (!product) return null
+    const offer = { ...publicProduct(product, item.qty, item.unit), picked: Boolean(pickedSku) }
+    // El precio que pagasteis en esa tienda manda sobre el de la web.
+    const seen = observedPrice(item.household_id, chain, item.name)
+    if (seen) Object.assign(offer, { price: seen.price, cost: Math.round(seen.price * (Number(item.qty) > 4 ? 1 : Number(item.qty) || 1) * 100) / 100, observed: true })
+    return offer
   }
   const meta = () => {
     const s = marketStatus()
@@ -437,6 +478,41 @@ export function registerPriceRoutes(app, { auth, adminAuth, broadcast, clean }) 
       offset,
     })
     res.json({ ...meta(), items: items.map((p) => publicProduct(p, 1, 'ud')), total, hasMore: offset + items.length < total })
+  })
+
+  // Modo «De compras»: lo pendiente con el precio de referencia en esa tienda.
+  // Primero lo apuntado para esa tienda (o sin tienda) y después el resto,
+  // cada grupo por el orden de los pasillos de la casa.
+  app.get('/api/prices/session', auth, (req, res) => {
+    const store = clean(req.query.store, 60)
+    if (!store) return res.status(400).json({ error: 'Elige la tienda.' })
+    const settings = householdPriceSettings(req.household.id)
+    const picks = picksFor(req.household.id)
+    const chain = storeKey(store)
+    const aisles = db.prepare("SELECT slug FROM categories WHERE household_id = ? AND kind = 'shop' ORDER BY position ASC").all(req.household.id).map((c) => c.slug)
+    const aisle = (cat) => (aisles.includes(cat) ? aisles.indexOf(cat) : aisles.length)
+    const label = CHAINS[chain]?.label || store
+    const items = pendingItems(req.household.id).map((item) => {
+      let stores = []
+      try { stores = JSON.parse(item.stores || '[]') } catch { stores = [] }
+      const here = !stores.length || stores.some((s) => storeKey(s) === chain)
+      const offer = CHAINS[chain] ? offerFor({ ...settings, zones: settings.zones }, picks, chain, item) : null
+      const seen = observedPrice(req.household.id, store, item.name)
+      return {
+        id: item.id,
+        name: item.name,
+        qty: item.qty,
+        unit: item.unit,
+        category: item.category,
+        here,
+        stores,
+        product: offer && !offer.none ? { name: offer.name, thumb: offer.thumb, refPrice: offer.refPrice, refFormat: offer.refFormat } : null,
+        price: seen ? seen.price : offer && !offer.none ? offer.price : null,
+        priceSource: seen ? 'paid' : offer && !offer.none ? 'online' : null,
+      }
+    })
+    items.sort((a, b) => (a.here ? 0 : 1) - (b.here ? 0 : 1) || aisle(a.category) - aisle(b.category) || a.name.localeCompare(b.name, 'es'))
+    res.json({ store: label, chain: CHAINS[chain] ? chain : null, capturedAt: marketStatus().capturedAt, items })
   })
 
   app.get('/api/prices/options', auth, (req, res) => {

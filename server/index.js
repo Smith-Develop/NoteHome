@@ -28,7 +28,7 @@ import { sendOffsite } from './offsite.js'
 import { limitStore } from './limits.js'
 import { getSetting } from './settings.js'
 import { registerSiteRoutes, runSiteMigrations } from './site.js'
-import { registerPriceRoutes, schedulePriceImports } from './prices.js'
+import { recordObservedPrice, registerPriceRoutes, schedulePriceImports } from './prices.js'
 import { householdPlan, isFull, planSettings, publicPlans, registerPlanRoutes, requireFull, runPlanMigrations, upgradeError } from './plans.js'
 import { TIME_RE, buildReminder, startReminders } from './reminders.js'
 import { REPEATS, occursOn } from './calendar.js'
@@ -1407,6 +1407,12 @@ app.post('/api/shopping/:id/buy', auth, (req, res) => {
     .get(req.params.id, req.household.id)
   if (!item) return res.status(404).json({ error: 'Ese producto ya no está en la lista.' })
   if (item.status === 'bought') return res.status(409).json({ error: 'Ya está comprado.' })
+  // Desde el modo «De compras» llegan además las unidades cogidas y el precio pagado.
+  const qty = Number(req.body?.qty)
+  if (qty > 0 && qty <= 1000) db.prepare('UPDATE shopping_items SET qty = ? WHERE id = ?').run(Math.round(qty * 100) / 100, item.id)
+  if (req.body?.price !== undefined && req.body?.store) {
+    recordObservedPrice({ householdId: req.household.id, store: clean(req.body.store, 60), name: item.name, price: req.body.price })
+  }
   db.prepare("UPDATE shopping_items SET status='bought', bought_by=?, bought_at=? WHERE id=?").run(
     req.session.id,
     nowIso(),
@@ -1419,14 +1425,41 @@ app.post('/api/shopping/:id/buy', auth, (req, res) => {
     entityId: item.id,
     title: `compró «${item.name}»`,
   })
-  const recipients = householdMembers(req.household.id)
-    .map((m) => m.id)
-    .filter((id2) => id2 !== req.session.id)
+  // En el modo «De compras» no se avisa producto a producto: se avisa al terminar.
+  if (!req.body?.quiet) {
+    const recipients = householdMembers(req.household.id)
+      .map((m) => m.id)
+      .filter((id2) => id2 !== req.session.id)
+    notifyHouseholdMembers(recipients, {
+      title: 'Compra hecha',
+      body: `${req.session.name} compró «${item.name}».`,
+      url: '/compras',
+      tag: `shop-${item.id}-done`,
+    })
+  }
+  broadcast(req.household.id)
+  res.json({ ok: true })
+})
+
+// Fin del modo «De compras»: un solo aviso a la casa con el resumen.
+app.post('/api/shopping/trip', auth, (req, res) => {
+  const store = clean(req.body?.store, 60)
+  const count = Math.max(0, Math.round(Number(req.body?.count) || 0))
+  const total = Math.max(0, Math.round((Number(req.body?.total) || 0) * 100) / 100)
+  if (!store || !count) return res.status(400).json({ error: 'No hay nada que avisar.' })
+  logActivity({
+    householdId: req.household.id,
+    memberId: req.session.id,
+    type: 'item_bought',
+    title: `hizo la compra en ${store}: ${count} producto${count === 1 ? '' : 's'}`,
+    detail: total ? `${total.toFixed(2)} €` : '',
+  })
+  const recipients = householdMembers(req.household.id).map((m) => m.id).filter((id2) => id2 !== req.session.id)
   notifyHouseholdMembers(recipients, {
     title: 'Compra hecha',
-    body: `${req.session.name} compró «${item.name}».`,
+    body: `${req.session.name} ha comprado ${count} producto${count === 1 ? '' : 's'} en ${store}${total ? ` (${total.toFixed(2).replace('.', ',')} €)` : ''}.`,
     url: '/compras',
-    tag: `shop-${item.id}-done`,
+    tag: `trip-${Date.now()}`,
   })
   broadcast(req.household.id)
   res.json({ ok: true })

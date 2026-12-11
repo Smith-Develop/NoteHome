@@ -1604,6 +1604,251 @@ async function exploreAdd(index) {
   if (p && (await addMarketProduct(p)) && document.getElementById('exploreGrid')) document.getElementById('exploreGrid').innerHTML = exploreGridHtml()
 }
 
+// =========================================================
+// MODO «DE COMPRAS»
+// =========================================================
+// Tarjetas al estilo Tinder en el súper: a la derecha lo coges (con su precio
+// y unidades), a la izquierda se queda pendiente. Al acabar, el total antes de
+// pasar por caja y la opción de apuntarlo como gasto.
+const trip = { store: '', deck: [], index: 0, done: [], skipped: [], history: [], drag: null }
+const parseEuros = (v) => {
+  const n = Number(String(v ?? '').replace(/\s|€/g, '').replace(',', '.'))
+  return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : null
+}
+const tripQty = (q) => (Number(q) > 4 ? 1 : Number(q) || 1)
+function tripTotal() { return trip.done.reduce((sum, d) => sum + (d.price || 0) * d.units, 0) }
+
+function openTrip() {
+  let el = document.getElementById('tripOverlay')
+  if (!el) {
+    el = document.createElement('div')
+    el.id = 'tripOverlay'
+    el.className = 'trip-overlay'
+    el.setAttribute('role', 'dialog')
+    el.setAttribute('aria-modal', 'true')
+    el.setAttribute('aria-label', 'De compras')
+    document.body.appendChild(el)
+    document.addEventListener('keydown', tripKeys)
+  }
+  Object.assign(trip, { store: '', deck: [], index: 0, done: [], skipped: [], history: [] })
+  tripNotified = false
+  el.hidden = false
+  document.body.classList.add('trip-open')
+  renderTripStores()
+}
+function closeTrip() {
+  const el = document.getElementById('tripOverlay')
+  if (el) el.hidden = true
+  document.body.classList.remove('trip-open')
+  loadData()
+}
+function tripStores() {
+  const chains = (shopPrices?.settings?.chains || Object.keys(CHAIN_LABEL)).map((c) => ({ label: CHAIN_LABEL[c], chain: c }))
+  const others = knownStores().filter((s) => !chains.some((c) => normName(c.label) === normName(s))).map((s) => ({ label: s, chain: null }))
+  return [...chains, ...others]
+}
+function renderTripStores() {
+  $('#tripOverlay').innerHTML = `
+    <div class="trip-top"><button type="button" class="trip-close" onclick="closeTrip()" aria-label="Cerrar">✕</button><p class="trip-title">De compras</p><span></span></div>
+    <div class="trip-body">
+      <h2 class="trip-question">¿Dónde estás comprando?</h2>
+      <div class="trip-stores">
+        ${tripStores().map((s) => `<button type="button" class="trip-store" onclick="startTrip('${esc(s.label).replace(/'/g, '&#39;')}')">${s.chain ? chainDot(s.chain) : '🏪 '}${esc(s.label)}</button>`).join('')}
+      </div>
+      <form class="quick-form" onsubmit="event.preventDefault(); const v = this.store.value.trim(); if (v) startTrip(v)">
+        <input name="store" type="text" class="quick-input" placeholder="Otra tienda: Lidl, el mercado…" maxlength="60" aria-label="Otra tienda" />
+        <button type="submit" class="btn-primary">Empezar</button>
+      </form>
+    </div>`
+}
+
+async function startTrip(store) {
+  trip.store = store
+  $('#tripOverlay').innerHTML = `
+    <div class="trip-top"><button type="button" class="trip-close" onclick="closeTrip()" aria-label="Cerrar">✕</button><p class="trip-title">${esc(store)}</p><span></span></div>
+    <div class="trip-body"><div class="trip-card is-loading">${skel('skel-photo')}${skel('skel-line w80')}${skel('skel-line w40')}${skel('skel-big')}</div></div>`
+  try {
+    const r = await api('/prices/session?store=' + encodeURIComponent(store))
+    trip.deck = r.items
+  } catch {
+    // Sin cobertura: lo pendiente, sin precios de referencia.
+    trip.deck = DATA.shopping.filter((i) => i.status === 'pending').map((i) => ({ id: i.id, name: i.name, qty: i.qty, unit: i.unit, category: i.category, here: true, product: null, price: null, priceSource: null }))
+  }
+  trip.deck.forEach((c) => { c.units = tripQty(c.qty); c.refPrice = c.price })
+  trip.index = 0
+  if (!trip.deck.length) return renderTripSummary()
+  renderTripCard()
+}
+
+function renderTripCard() {
+  const card = trip.deck[trip.index]
+  if (!card) return renderTripSummary()
+  const next = trip.deck[trip.index + 1]
+  const left = trip.deck.length - trip.index
+  const sourceText = card.priceSource === 'paid' ? 'Lo que pagasteis la última vez' : card.priceSource === 'online' ? 'Precio de la tienda online' : 'Escribe el precio del lineal'
+  const photo = (c) => (c.product?.thumb ? `<img src="${esc(c.product.thumb)}" alt="" />` : `<span aria-hidden="true">${shopCat(c.category).emoji}</span>`)
+  $('#tripOverlay').innerHTML = `
+    <div class="trip-top">
+      <button type="button" class="trip-close" onclick="finishTrip()" aria-label="Terminar">✕</button>
+      <p class="trip-title">${esc(trip.store)}</p>
+      <span class="trip-spent" aria-live="polite">${money(tripTotal())}</span>
+    </div>
+    <div class="trip-progress" aria-hidden="true"><i style="width:${Math.round((trip.index / trip.deck.length) * 100)}%"></i></div>
+    <p class="trip-left">${left === 1 ? 'Último producto' : `Quedan ${left} productos`}${card.here ? '' : ' · <strong>De otra tienda</strong>'}</p>
+    <div class="trip-stack">
+      ${next ? `<div class="trip-card is-next" aria-hidden="true"><div class="trip-photo">${photo(next)}</div></div>` : ''}
+      <article class="trip-card" id="tripCard" aria-label="${esc(card.name)}">
+        <span class="trip-stamp trip-stamp-yes" aria-hidden="true">Lo cojo</span>
+        <span class="trip-stamp trip-stamp-no" aria-hidden="true">No está</span>
+        <div class="trip-photo">${photo(card)}</div>
+        <h2 class="trip-name">${esc(card.name)}</h2>
+        ${card.product ? `<p class="trip-product">${esc(card.product.name)}</p>` : ''}
+        <div class="trip-fields">
+          <label class="trip-field"><span>Precio por unidad</span>
+            <span class="trip-price"><input id="tripPrice" type="text" inputmode="decimal" autocomplete="off" value="${card.price ? card.price.toFixed(2).replace('.', ',') : ''}" placeholder="0,00" oninput="tripPriceChanged(this.value)" /> €</span>
+            <small>${sourceText}</small>
+          </label>
+          <div class="trip-field"><span>Unidades</span>
+            <span class="qty-stepper trip-qty" role="group" aria-label="Unidades">
+              <button type="button" onclick="tripUnits(-1)" aria-label="Menos">−</button><span id="tripUnits">${card.units}</span><button type="button" onclick="tripUnits(1)" aria-label="Más">+</button>
+            </span>
+            <small id="tripLine">${card.price ? money(card.price * card.units) : '—'}</small>
+          </div>
+        </div>
+      </article>
+    </div>
+    <div class="trip-actions">
+      <button type="button" class="trip-btn trip-no" onclick="tripDecide('skip')" aria-label="No lo cojo: se queda pendiente">✕</button>
+      <button type="button" class="trip-btn trip-undo" onclick="tripUndo()" aria-label="Deshacer" ${trip.history.length ? '' : 'disabled'}>↺</button>
+      <button type="button" class="trip-btn trip-yes" onclick="tripDecide('buy')" aria-label="Lo cojo">✓</button>
+    </div>
+    <p class="trip-hint">Desliza a la derecha si lo coges y a la izquierda si no está.</p>`
+  bindTripSwipe()
+}
+function tripPriceChanged(value) {
+  const card = trip.deck[trip.index]
+  card.price = parseEuros(value)
+  const line = document.getElementById('tripLine')
+  if (line) line.textContent = card.price ? money(card.price * card.units) : '—'
+}
+function tripUnits(delta) {
+  const card = trip.deck[trip.index]
+  card.units = Math.max(1, Math.min(99, card.units + delta))
+  document.getElementById('tripUnits').textContent = card.units
+  document.getElementById('tripLine').textContent = card.price ? money(card.price * card.units) : '—'
+}
+
+function bindTripSwipe() {
+  const el = document.getElementById('tripCard')
+  if (!el) return
+  el.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('input, button')) return
+    trip.drag = { x: e.clientX, y: e.clientY, dx: 0 }
+    el.setPointerCapture(e.pointerId)
+    el.classList.add('is-dragging')
+  })
+  el.addEventListener('pointermove', (e) => {
+    if (!trip.drag) return
+    trip.drag.dx = e.clientX - trip.drag.x
+    el.style.transform = `translateX(${trip.drag.dx}px) rotate(${trip.drag.dx / 18}deg)`
+    el.style.setProperty('--yes', Math.max(0, Math.min(1, trip.drag.dx / 110)))
+    el.style.setProperty('--no', Math.max(0, Math.min(1, -trip.drag.dx / 110)))
+  })
+  const end = () => {
+    if (!trip.drag) return
+    const dx = trip.drag.dx
+    trip.drag = null
+    el.classList.remove('is-dragging')
+    if (dx > 110) return tripDecide('buy')
+    if (dx < -110) return tripDecide('skip')
+    el.style.transform = ''
+    el.style.setProperty('--yes', 0)
+    el.style.setProperty('--no', 0)
+  }
+  el.addEventListener('pointerup', end)
+  el.addEventListener('pointercancel', end)
+}
+function tripKeys(e) {
+  const el = document.getElementById('tripOverlay')
+  if (!el || el.hidden || !document.getElementById('tripCard') || e.target.closest('input')) return
+  if (e.key === 'ArrowRight') { e.preventDefault(); tripDecide('buy') }
+  if (e.key === 'ArrowLeft') { e.preventDefault(); tripDecide('skip') }
+}
+
+function tripDecide(kind) {
+  const card = trip.deck[trip.index]
+  const el = document.getElementById('tripCard')
+  if (!card || !el || el.classList.contains('is-leaving')) return
+  const input = document.getElementById('tripPrice')
+  if (input) card.price = parseEuros(input.value)
+  el.classList.add('is-leaving')
+  el.style.setProperty(kind === 'buy' ? '--yes' : '--no', 1)
+  el.style.transform = `translateX(${kind === 'buy' ? 140 : -140}%) rotate(${kind === 'buy' ? 18 : -18}deg)`
+  if (navigator.vibrate) navigator.vibrate(kind === 'buy' ? 18 : [8, 40, 8])
+  if (kind === 'buy') {
+    trip.done.push(card)
+    api('/shopping/' + card.id + '/buy', { method: 'POST', body: { qty: card.units, store: trip.store, quiet: true, ...(card.price ? { price: card.price } : {}) } })
+      .catch((err) => toast(err.message, 'error'))
+  } else trip.skipped.push(card)
+  trip.history.push(kind)
+  trip.index++
+  setTimeout(renderTripCard, window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 220)
+}
+async function tripUndo() {
+  const kind = trip.history.pop()
+  if (!kind) return
+  trip.index--
+  const card = trip.deck[trip.index]
+  if (kind === 'buy') {
+    trip.done = trip.done.filter((d) => d !== card)
+    api('/shopping/' + card.id + '/undo', { method: 'POST' }).catch((err) => toast(err.message, 'error'))
+  } else trip.skipped = trip.skipped.filter((d) => d !== card)
+  renderTripCard()
+}
+async function finishTrip() {
+  if (trip.index < trip.deck.length && !(await askConfirm('¿Terminar la compra?', 'Lo que no hayas deslizado se queda en la lista como pendiente.', { okLabel: 'Terminar' }))) return
+  renderTripSummary()
+}
+
+let tripNotified = false
+function renderTripSummary() {
+  const total = tripTotal()
+  const noPrice = trip.done.filter((d) => !d.price).length
+  const pending = trip.deck.length - trip.done.length
+  const estimate = trip.done.reduce((sum, d) => sum + (d.refPrice || 0) * d.units, 0)
+  if (trip.done.length && !tripNotified) {
+    tripNotified = true
+    api('/shopping/trip', { method: 'POST', body: { store: trip.store, count: trip.done.length, total } }).catch(() => {})
+  }
+  $('#tripOverlay').innerHTML = `
+    <div class="trip-top"><button type="button" class="trip-close" onclick="closeTrip()" aria-label="Cerrar">✕</button><p class="trip-title">${esc(trip.store)}</p><span></span></div>
+    <div class="trip-body">
+      <p class="trip-question">${trip.done.length ? 'Antes de pasar por caja' : 'No has cogido nada'}</p>
+      ${trip.done.length ? `
+        <div class="trip-total"><span>Llevas</span><strong>${money(total)}</strong>
+          <small>${trip.done.length} producto${trip.done.length === 1 ? '' : 's'}${noPrice ? `, ${noPrice} sin precio` : ''}${estimate > 0 && Math.abs(estimate - total) > 0.05 ? `. La app estimaba ${money(estimate)}` : ''}</small></div>
+        <div class="trip-receipt">${trip.done.map((d) => `<p><span>${d.units > 1 ? `${d.units} × ` : ''}${esc(d.name)}</span><strong>${d.price ? money(d.price * d.units) : '—'}</strong></p>`).join('')}</div>` : ''}
+      ${pending ? `<p class="hint">${pending} producto${pending === 1 ? ' sigue' : 's siguen'} en la lista como pendiente${pending === 1 ? '' : 's'}.</p>` : ''}
+      <div class="sheet-actions">
+        ${total > 0 ? `<button type="button" class="btn-dark" onclick="tripToExpense()">Apuntar ${money(total)} como gasto</button>` : ''}
+        <button type="button" class="btn-ghost" onclick="tripNotified = false; closeTrip()">Volver a la lista</button>
+      </div>
+    </div>`
+}
+async function tripToExpense() {
+  const total = Math.round(tripTotal() * 100) / 100
+  const ids = DATA.members.map((m) => m.id)
+  try {
+    await api('/expenses', { method: 'POST', body: {
+      title: `Compra en ${trip.store}`, total, recurring: false, cycleLabel: '', splitMode: 'percent', visibility: 'all',
+      paidBy: DATA.me.id, splits: makeEqualSplits(ids, 'percent', 100),
+    } })
+    toast(`Gasto apuntado: ${money(total)}, a partes iguales entre la casa. Puedes cambiar el reparto en Gastos.`, 'ok')
+    tripNotified = false
+    closeTrip()
+  } catch (e) { toast(e.message, 'error') }
+}
+
 // ---- ¿Dónde sale más barato? (precios de OpenCesta) ----
 let pricePlan = null
 async function openPricePlan() {
@@ -1794,6 +2039,7 @@ function renderShopping() {
         <span class="panel-hint">${pending.length} por comprar</span>
         ${pending.length ? '<button type="button" class="btn-whatsapp btn-wa-mini" onclick="shareShoppingWhatsApp()" aria-label="Enviar la lista por WhatsApp">📤 WhatsApp</button>' : ''}
       </div>
+      ${pending.length ? `<button type="button" class="trip-cta" onclick="openTrip()"><span aria-hidden="true">🛍️</span><span><strong>Ir de compras</strong><span class="trip-cta-sub">Desliza cada producto mientras llenas el carro</span></span><span class="chev" aria-hidden="true">›</span></button>` : ''}
       ${basketCardHtml(pending.length)}
       ${stores.length ? `
         <div class="chip-row shop-filters" role="group" aria-label="Filtrar por tienda">
