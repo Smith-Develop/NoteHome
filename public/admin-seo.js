@@ -74,8 +74,26 @@ async function loadPlans() {
           <tbody>${d.payments.map((p) => `<tr class="border-t border-slate-100"><td class="px-5 py-2.5">${new Date(p.createdAt).toLocaleString('es-ES')}</td><td class="px-4 py-2.5 font-bold">${esc(p.household)} <span class="font-mono text-xs text-slate-400">${esc(p.code || '')}</span></td><td class="px-4 py-2.5">${esc(p.email || '—')}</td><td class="px-4 py-2.5 text-right font-bold">${money(p.amountCents, p.currency)}</td></tr>`).join('')
             || '<tr><td colspan="4" class="px-5 py-6 text-center text-slate-400">Todavía no hay pagos.</td></tr>'}</tbody>
         </table></div>`)}
+      ${card(head('Precios de supermercados', 'Mercadona, Dia y Ahorramas para el comparador de la lista de la compra.', btn('Importar ahora', 'importPricesNow()', false)) + '<div id="priceStatus" class="px-5 py-4 text-sm space-y-1">Cargando…</div>')}
     `
+    loadPriceStatus()
   } catch (e) { toast(e.message, true) }
+}
+
+async function loadPriceStatus() {
+  try {
+    const p = await api('/prices')
+    const counts = Object.entries(p.counts || {}).map(([k, n]) => `${esc(k)}: ${n}`).join(' · ')
+    document.getElementById('priceStatus').innerHTML = `
+      <p>${p.capturedAt ? `✅ Precios del ${new Date(p.capturedAt + 'T12:00:00').toLocaleDateString('es-ES')} (paquete <code>${esc(p.tag)}</code>, importado ${new Date(p.importedAt).toLocaleString('es-ES')}).` : '⚠️ Todavía no se ha importado ningún paquete.'}</p>
+      ${counts ? `<p class="text-xs text-slate-500">${counts}</p>` : ''}
+      ${p.error ? `<p class="text-rose-600 text-xs">Último error: ${esc(p.error)}</p>` : ''}
+      <p class="text-xs text-slate-500">Fuente: <a class="underline" href="${esc(p.source.url)}" target="_blank" rel="noopener">${esc(p.source.name)}</a> (licencia ${esc(p.source.license)}). Se comprueba cada 3 horas y se importa cuando hay un paquete nuevo.</p>`
+  } catch (e) { document.getElementById('priceStatus').textContent = e.message }
+}
+async function importPricesNow() {
+  toast('Importando precios…', false)
+  try { await api('/prices/import', { method: 'POST' }); toast('Precios importados.', false); loadPriceStatus() } catch (e) { toast(e.message, true) }
 }
 
 async function savePlans() {

@@ -12,7 +12,7 @@ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'notehome-limits-'))
 
 async function start() {
   const server = spawn(process.execPath, ['server/index.js'], {
-    env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: dataDir, TZ: 'Europe/Madrid' },
+    env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: dataDir, TZ: 'Europe/Madrid', PRICES_IMPORT: 'off' },
     stdio: 'ignore',
   })
   for (let i = 0; i < 50; i++) {

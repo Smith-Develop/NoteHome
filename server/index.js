@@ -28,6 +28,7 @@ import { sendOffsite } from './offsite.js'
 import { limitStore } from './limits.js'
 import { getSetting } from './settings.js'
 import { registerSiteRoutes, runSiteMigrations } from './site.js'
+import { registerPriceRoutes, schedulePriceImports } from './prices.js'
 import { householdPlan, isFull, planSettings, publicPlans, registerPlanRoutes, requireFull, runPlanMigrations, upgradeError } from './plans.js'
 import { TIME_RE, buildReminder, startReminders } from './reminders.js'
 import { REPEATS, occursOn } from './calendar.js'
@@ -2616,6 +2617,7 @@ app.post('/api/push/test', auth, async (req, res) => {
 registerAdminRoutes(app)
 registerPlanRoutes(app, { auth, adminOnly, adminAuth, broadcast, baseUrl })
 registerSiteRoutes(app, { adminAuth })
+registerPriceRoutes(app, { auth, adminAuth, broadcast, clean })
 
 /* ---------------- frontend (panel táctil) ---------------- */
 
@@ -2661,6 +2663,7 @@ migrateRecurringExpenses()
 runPlanMigrations()
 runSiteMigrations()
 scheduleDailyBackups()
+schedulePriceImports()
 startReminders(reminderContext)
 // Gastos fijos: al arrancar y cada hora.
 const fixedTick = () => {

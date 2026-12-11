@@ -1,5 +1,5 @@
 /* NoteHome service worker · shell offline + notificaciones push */
-const VERSION = 'notehome-v7'
+const VERSION = 'notehome-v8'
 const SHELL = [
   '/inicio',
   '/index.html',

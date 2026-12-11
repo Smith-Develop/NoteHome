@@ -1381,6 +1381,130 @@ function shareShoppingWhatsApp() {
   window.open(`https://wa.me/?text=${encodeURIComponent(shoppingShareText())}`, '_blank', 'noopener')
 }
 
+// ---- ¿Dónde sale más barato? (precios de OpenCesta) ----
+let pricePlan = null
+async function openPricePlan() {
+  $('#modalBody').innerHTML = '<p class="hint">Buscando precios…</p>'
+  openModal('¿Dónde sale más barato?')
+  await loadPricePlan()
+}
+async function loadPricePlan() {
+  try {
+    pricePlan = await api('/prices/plan')
+    renderPricePlan()
+  } catch (e) { $('#modalBody').innerHTML = `<p class="hint">${esc(e.message || 'Hace falta conexión para comparar precios.')}</p>` }
+}
+const chainLabel = (c) => pricePlan?.chains?.[c]?.label || c
+const priceDate = (iso) => iso ? new Date(iso + 'T12:00:00').toLocaleDateString('es-ES', { day: 'numeric', month: 'long' }) : ''
+
+function renderPricePlan() {
+  const p = pricePlan
+  const credit = `<p class="price-credit">Precios de la tienda online${p.capturedAt ? ` del ${esc(priceDate(p.capturedAt))}` : ''}, de <a href="${esc(p.source.url)}" target="_blank" rel="noopener">${esc(p.source.name)}</a> (licencia ${esc(p.source.license)}). En la tienda física pueden variar.</p>`
+  if (!p.available) {
+    $('#modalBody').innerHTML = `<p class="hint">Todavía no hay precios cargados. Se descargan una vez al día; vuelve a probar en un rato.</p>${credit}`
+    return
+  }
+  if (!p.settings.postalCode) return renderPriceSettings(true)
+  const best = p.best
+  const single = p.singles[0]
+  const saves = best && single && best.chains.length > 1 && best.missing <= single.missing ? single.total - best.total : 0
+  const withPrice = p.items.filter((it) => Object.keys(it.offers).length).length
+  $('#modalBody').innerHTML = `
+    <button type="button" class="price-where" onclick="renderPriceSettings()">📍 ${esc(p.settings.postalCode)} · ${p.settings.chains.map((c) => esc(chainLabel(c))).join(', ')} <span>Cambiar</span></button>
+    ${best ? `
+      <div class="price-best">
+        <p class="price-best-title">${best.chains.length > 1 ? `Lo más barato: ${best.chains.map((c) => esc(chainLabel(c))).join(' + ')}` : `Lo más barato: todo en ${esc(chainLabel(best.chains[0]))}`}</p>
+        <p class="price-best-total">${money(best.total)}</p>
+        <p class="hint" style="margin:0;">${saves > 0.009 ? `Ahorras ${money(saves)} frente a comprarlo todo en ${esc(chainLabel(single.chains[0]))}.` : 'Ir a más de un súper no compensa con esta lista.'}${best.missing ? ` ${best.missing} producto${best.missing === 1 ? '' : 's'} sin precio.` : ''}</p>
+        <button type="button" class="btn-dark" onclick="applyPricePlan()">Ordenar mi lista por supermercado</button>
+      </div>` : ''}
+    <p class="section-label" style="padding:0;">Comprándolo todo en un solo sitio</p>
+    <div class="price-singles">${p.singles.map((s) => `<p><span>${esc(chainLabel(s.chains[0]))}</span><strong>${money(s.total)}</strong>${s.missing ? `<em>${s.missing} sin precio</em>` : ''}</p>`).join('')}</div>
+    <p class="section-label" style="padding:0;">Producto por producto <span class="meta-text">(${withPrice} de ${p.items.length} con precio)</span></p>
+    <p class="hint" style="margin:0 0 0.4rem;">Toca un producto para elegir el que compráis de verdad; se recuerda para la próxima vez.</p>
+    ${p.items.map((it) => {
+      const where = best?.assignment?.[it.id]
+      return `
+        <div class="price-item">
+          <p class="price-item-name">${esc(it.name)}${qtyLabel(it.qty, it.unit) ? ` <span class="meta-text">${esc(qtyLabel(it.qty, it.unit))}</span>` : ''}</p>
+          ${p.settings.chains.map((c) => {
+            const o = it.offers[c]
+            return `<button type="button" class="price-offer ${where === c ? 'is-best' : ''}" onclick="openPriceOptions('${it.id}', '${c}')">
+              <span class="price-chain">${esc(chainLabel(c))}</span>
+              <span class="price-product">${o ? `${esc(o.name)}${o.picked ? ' ✓' : ''}` : 'Sin precio · elegir'}</span>
+              <span class="price-cost">${o ? money(o.cost) : '—'}</span>
+            </button>`
+          }).join('')}
+        </div>`
+    }).join('')}
+    ${credit}
+  `
+}
+
+function renderPriceSettings(first = false) {
+  const p = pricePlan
+  $('#modalBody').innerHTML = `
+    <p class="hint" style="margin:0 0 0.7rem;">${first ? 'Para comparar, dinos tu código postal: Mercadona cambia precios según la zona.' : 'Dónde compráis y vuestro código postal.'}</p>
+    <label class="field"><span>Código postal</span><input id="pricePostal" type="text" inputmode="numeric" maxlength="5" value="${esc(p.settings.postalCode)}" placeholder="28001" /></label>
+    <p class="field-label">¿En qué supermercados podéis comprar?</p>
+    ${Object.entries(p.chains).map(([c, info]) => `<label class="check-field" style="min-height:2.4rem;"><input type="checkbox" class="price-chain-check" value="${c}" ${first || p.settings.chains.includes(c) ? 'checked' : ''} /> <span>${esc(info.label)}${c === 'ahorramas' ? ' <span class="meta-text">(solo Madrid y alrededores)</span>' : ''}</span></label>`).join('')}
+    <div class="sheet-actions"><button type="button" class="btn-dark" onclick="savePriceSettings()">Comparar precios</button></div>
+  `
+}
+async function savePriceSettings() {
+  const postalCode = $('#pricePostal').value.trim()
+  const chains = [...document.querySelectorAll('.price-chain-check:checked')].map((x) => x.value)
+  try {
+    await api('/prices/settings', { method: 'PUT', body: { postalCode, chains } })
+    await loadPricePlan()
+  } catch (e) { toast(e.message, 'error') }
+}
+
+async function openPriceOptions(itemId, chain, query = '') {
+  const it = pricePlan.items.find((x) => x.id === itemId)
+  if (!it) return
+  try {
+    const { items } = await api(`/prices/options?item=${encodeURIComponent(itemId)}&chain=${encodeURIComponent(chain)}${query ? `&q=${encodeURIComponent(query)}` : ''}`)
+    $('#modalBody').innerHTML = `
+      <p class="hint" style="margin:0 0 0.6rem;">¿Qué «${esc(it.name)}» compráis en ${esc(chainLabel(chain))}? Se recordará para la próxima vez.</p>
+      <form class="quick-form" onsubmit="event.preventDefault(); openPriceOptions('${itemId}', '${chain}', this.q.value)">
+        <input name="q" type="text" class="quick-input" value="${esc(query || it.name)}" aria-label="Buscar producto" />
+        <button type="submit" class="btn-primary">Buscar</button>
+      </form>
+      <div class="price-options">
+        ${items.map((o) => `<button type="button" class="price-option" onclick="pickPrice('${itemId}', '${chain}', '${esc(o.sku)}')">
+          ${o.thumb ? `<img src="${esc(o.thumb)}" alt="" loading="lazy" width="44" height="44" />` : '<span class="price-noimg" aria-hidden="true">🛒</span>'}
+          <span class="price-product">${esc(o.name)}${o.refPrice && o.refFormat ? `<span class="meta-text"> · ${money(o.refPrice)}/${esc(o.refFormat)}</span>` : ''}</span>
+          <span class="price-cost">${money(o.price)}</span>
+        </button>`).join('') || '<p class="hint">No encontramos nada parecido. Prueba con otra palabra.</p>'}
+      </div>
+      <div class="sheet-actions">
+        <button type="button" class="btn-ghost" onclick="pickPrice('${itemId}', '${chain}', '-')">No lo compro en ${esc(chainLabel(chain))}</button>
+        <button type="button" class="btn-ghost" onclick="pickPrice('${itemId}', '${chain}', '')">Que lo elija la app</button>
+        <button type="button" class="btn-ghost" onclick="renderPricePlan()">Volver</button>
+      </div>`
+  } catch (e) { toast(e.message, 'error') }
+}
+async function pickPrice(itemId, chain, sku) {
+  const it = pricePlan.items.find((x) => x.id === itemId)
+  try {
+    await api('/prices/pick', { method: 'PUT', body: { name: it.name, chain, sku } })
+    await loadPricePlan()
+  } catch (e) { toast(e.message, 'error') }
+}
+async function applyPricePlan() {
+  const best = pricePlan?.best
+  if (!best) return
+  try {
+    const r = await api('/prices/apply', { method: 'POST', body: { assignment: best.assignment } })
+    closeModal()
+    shopView = 'store'
+    try { localStorage.setItem('notehome.shopView', 'store') } catch { /* sin almacenamiento */ }
+    await loadData()
+    toast(`Lista ordenada por supermercado (${r.count} producto${r.count === 1 ? '' : 's'}).`, 'ok')
+  } catch (e) { toast(e.message, 'error') }
+}
+
 function renderShopping() {
   const pending = filterByStore(DATA.shopping.filter((i) => i.status === 'pending'))
   const bought = filterByStore(DATA.shopping.filter((i) => i.status === 'bought'))
@@ -1439,6 +1563,7 @@ function renderShopping() {
         <span class="panel-hint">${pending.length} por comprar</span>
         ${pending.length ? '<button type="button" class="btn-whatsapp btn-wa-mini" onclick="shareShoppingWhatsApp()" aria-label="Enviar la lista por WhatsApp">📤 WhatsApp</button>' : ''}
       </div>
+      ${pending.length ? '<button type="button" class="price-cta" onclick="openPricePlan()"><span aria-hidden="true">💶</span><span><strong>¿Dónde sale más barato?</strong><span class="price-cta-sub">Compara tu lista en Mercadona, Dia y Ahorramas</span></span><span class="chev" aria-hidden="true">›</span></button>' : ''}
       ${stores.length ? `
         <div class="chip-row shop-filters" role="group" aria-label="Filtrar por tienda">
           ${[['all', 'Todas'], ...stores.map((s) => [s, s]), ['__none', 'Sin tienda']].map(([k, v], idx) => `

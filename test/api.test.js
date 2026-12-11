@@ -25,7 +25,7 @@ const login = (memberId, pin = '1234') => call('/auth/login', { method: 'POST', 
 before(async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'notehome-api-'))
   server = spawn(process.execPath, ['server/index.js'], {
-    env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: dataDir, TZ: 'Europe/Madrid', SUPERADMIN_USER: 'root', SUPERADMIN_PASSWORD: 'clave-de-prueba', STRIPE_WEBHOOK_SECRET: 'whsec_prueba' },
+    env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: dataDir, TZ: 'Europe/Madrid', SUPERADMIN_USER: 'root', SUPERADMIN_PASSWORD: 'clave-de-prueba', STRIPE_WEBHOOK_SECRET: 'whsec_prueba', PRICES_IMPORT: 'off' },
     stdio: 'ignore',
   })
   for (let i = 0; i < 50; i++) {
@@ -448,4 +448,20 @@ test('superadmin: ajustes del sitio, FAQs, IndexNow y auditoría', async () => {
   const audit = (await adminCall('/seo/audit', { token: admin })).data
   assert.ok(audit.pages.length >= 6)
   assert.equal((await adminCall('/seo/indexnow', { method: 'POST', token: admin })).status, 400, 'sin dirección https no se envía')
+})
+
+test('comparador de precios: ajustes del hogar y ordenar la lista por supermercado', async () => {
+  const token = (await login('m_papa')).data.token
+  const plan = (await call('/prices/plan', { token })).data
+  assert.equal(plan.available, false, 'sin importar todavía no hay precios')
+  assert.equal(plan.source.name, 'OpenCesta')
+  assert.equal((await call('/prices/settings', { method: 'PUT', token, body: { postalCode: '123' } })).status, 400)
+  const saved = await call('/prices/settings', { method: 'PUT', token, body: { postalCode: '08012', chains: ['mercadona', 'dia'] } })
+  assert.equal(saved.data.settings.zones.mercadona, 'bcn1')
+  const item = (await call('/bootstrap', { token })).data.shopping.find((i) => i.status === 'pending')
+  const applied = await call('/prices/apply', { method: 'POST', token, body: { assignment: { [item.id]: 'dia', otro: 'tienda-falsa' } } })
+  assert.equal(applied.data.count, 1)
+  const after = (await call('/bootstrap', { token })).data.shopping.find((i) => i.id === item.id)
+  assert.deepEqual(after.stores, ['Dia'])
+  assert.equal((await call('/prices/pick', { method: 'PUT', token, body: { chain: 'lidl', name: 'leche', sku: '1' } })).status, 400)
 })
