@@ -1842,22 +1842,54 @@ function renderTripSummary() {
   const noPrice = trip.done.filter((d) => !d.price).length
   const pending = trip.deck.length - trip.done.length
   const estimate = trip.done.reduce((sum, d) => sum + (d.refPrice || 0) * d.units, 0)
+  const units = trip.done.reduce((n, d) => n + d.units, 0)
   if (trip.done.length && !tripNotified) {
     tripNotified = true
     api('/shopping/trip', { method: 'POST', body: { store: trip.store, count: trip.done.length, total } }).catch(() => {})
   }
+  const has = trip.done.length > 0
+  const diff = estimate > 0 ? total - estimate : 0
+  const rows = [
+    ['Tienda', esc(trip.store)],
+    ['Productos', `${trip.done.length}${units !== trip.done.length ? ` (${units} unidades)` : ''}`],
+    ...(noPrice ? [['Sin precio', `${noPrice}`]] : []),
+    ...(estimate > 0 ? [['La app estimaba', `${money(estimate)}${Math.abs(diff) > 0.05 ? ` <em class="${diff > 0 ? 'is-up' : 'is-down'}">${diff > 0 ? '+' : '−'}${money(Math.abs(diff))}</em>` : ''}`]] : []),
+    ['Siguen pendientes', `${pending}`],
+  ]
   $('#tripOverlay').innerHTML = `
-    <div class="trip-top"><button type="button" class="trip-close" onclick="closeTrip()" aria-label="Cerrar">✕</button><p class="trip-title">${esc(trip.store)}</p><span></span></div>
-    <div class="trip-body">
-      <p class="trip-question">${trip.done.length ? 'Antes de pasar por caja' : 'No has cogido nada'}</p>
-      ${trip.done.length ? `
-        <div class="trip-total"><span>Llevas</span><strong>${money(total)}</strong>
-          <small>${trip.done.length} producto${trip.done.length === 1 ? '' : 's'}${noPrice ? `, ${noPrice} sin precio` : ''}${estimate > 0 && Math.abs(estimate - total) > 0.05 ? `. La app estimaba ${money(estimate)}` : ''}</small></div>
-        <div class="trip-receipt">${trip.done.map((d) => `<p><span>${d.units > 1 ? `${d.units} × ` : ''}${esc(d.name)}</span><strong>${d.price ? money(d.price * d.units) : '—'}</strong></p>`).join('')}</div>` : ''}
-      ${pending ? `<p class="hint">${pending} producto${pending === 1 ? ' sigue' : 's siguen'} en la lista como pendiente${pending === 1 ? '' : 's'}.</p>` : ''}
-      <div class="sheet-actions">
-        ${total > 0 ? `<button type="button" class="btn-dark" onclick="tripToExpense()">Apuntar ${money(total)} como gasto</button>` : ''}
-        <button type="button" class="btn-ghost" onclick="tripNotified = false; closeTrip()">Volver a la lista</button>
+    <div class="trip-top"><button type="button" class="trip-close" onclick="tripNotified = false; closeTrip()" aria-label="Cerrar">✕</button><p class="trip-title"></p><span></span></div>
+    <div class="trip-body checkout">
+      <div class="checkout-hero">
+        <div class="checkout-art" aria-hidden="true"><span>${has ? '🛒' : '🧺'}</span></div>
+        <h2 class="checkout-title">${has ? 'Antes de pasar por caja' : 'No has cogido nada'}</h2>
+        <p class="checkout-sub">${has ? `Llevas <strong>${money(total)}</strong> en el carro` : 'Todo sigue en la lista como pendiente'}</p>
+      </div>
+      ${has ? `
+        <section class="checkout-card" aria-label="Lo que llevas">
+          ${trip.done.map((d) => {
+            const cat = shopCat(d.category)
+            return `<div class="checkout-item">
+              <span class="checkout-thumb">${d.product?.thumb ? `<img src="${esc(d.product.thumb)}" alt="" loading="lazy" />` : `<span aria-hidden="true">${cat.emoji}</span>`}</span>
+              <span class="checkout-copy">
+                <span class="checkout-cat">${esc(cat.name)}</span>
+                <span class="checkout-name">${esc(d.name)}</span>
+                <span class="checkout-meta">${d.units} × ${d.price ? money(d.price) : 'sin precio'}</span>
+              </span>
+              <strong class="checkout-price">${d.price ? money(d.price * d.units) : '—'}</strong>
+            </div>`
+          }).join('')}
+        </section>` : ''}
+      <section class="checkout-card" aria-labelledby="checkoutSummary">
+        <h3 class="checkout-card-title" id="checkoutSummary">Resumen de la compra</h3>
+        <dl class="checkout-rows">
+          ${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}
+          ${has ? `<div class="checkout-total"><dt>Total</dt><dd>${money(total)}</dd></div>` : ''}
+        </dl>
+      </section>
+      <div class="checkout-actions">
+        ${total > 0 ? `<button type="button" class="checkout-main" onclick="tripToExpense()">Apuntar ${money(total)} como gasto</button>` : ''}
+        <button type="button" class="checkout-second" onclick="tripNotified = false; closeTrip()">Volver a la lista</button>
+        ${has ? `<p class="checkout-note">${noPrice ? `Falta el precio de ${noPrice} producto${noPrice === 1 ? '' : 's'}: el total puede ser mayor.` : 'Tu compra está lista para pasar por caja'}</p>` : ''}
       </div>
     </div>`
 }
