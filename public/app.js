@@ -1647,26 +1647,41 @@ function tripStores() {
   const others = knownStores().filter((s) => !chains.some((c) => normName(c.label) === normName(s))).map((s) => ({ label: s, chain: null }))
   return [...chains, ...others]
 }
+// Color de cada súper en la cuadrícula de tiendas.
+const STORE_TINT = { mercadona: 'tint-mercadona', dia: 'tint-dia', ahorramas: 'tint-ahorramas' }
 function renderTripStores() {
+  const stores = tripStores()
+  const pending = DATA.shopping.filter((i) => i.status === 'pending')
+  const count = (s) => pending.filter((i) => !itemStores(i).length || itemStores(i).some((x) => normName(x) === normName(s.label))).length
   $('#tripOverlay').innerHTML = `
     <div class="trip-top"><button type="button" class="trip-close" onclick="closeTrip()" aria-label="Cerrar">✕</button><p class="trip-title">De compras</p><span></span></div>
     <div class="trip-body">
       <h2 class="trip-question">¿Dónde estás comprando?</h2>
+      <p class="trip-sub">Te enseñaremos primero lo que toca en esa tienda.</p>
       <div class="trip-stores">
-        ${tripStores().map((s) => `<button type="button" class="trip-store" onclick="startTrip('${esc(s.label).replace(/'/g, '&#39;')}')">${s.chain ? chainDot(s.chain) : '🏪 '}${esc(s.label)}</button>`).join('')}
+        ${stores.map((s, i) => `<button type="button" class="trip-store ${s.chain ? STORE_TINT[s.chain] : 'tint-other'}" onclick="startTrip(tripStores()[${i}].label)">
+          <span class="trip-store-icon" aria-hidden="true">${s.chain ? s.label.charAt(0) : '🏪'}</span>
+          <span class="trip-store-name">${esc(s.label)}</span>
+          <span class="trip-store-count">${count(s)} producto${count(s) === 1 ? '' : 's'}</span>
+        </button>`).join('')}
+        <button type="button" class="trip-store tint-new" onclick="tripOtherStore()">
+          <span class="trip-store-icon" aria-hidden="true">＋</span>
+          <span class="trip-store-name">Otra tienda</span>
+          <span class="trip-store-count">Lidl, el mercado…</span>
+        </button>
       </div>
-      <form class="quick-form" onsubmit="event.preventDefault(); const v = this.store.value.trim(); if (v) startTrip(v)">
-        <input name="store" type="text" class="quick-input" placeholder="Otra tienda: Lidl, el mercado…" maxlength="60" aria-label="Otra tienda" />
-        <button type="submit" class="btn-primary">Empezar</button>
-      </form>
     </div>`
+}
+async function tripOtherStore() {
+  const name = await askText('¿En qué tienda estás?', 'Se guardará para la próxima vez.', { placeholder: 'Ej. Lidl', maxlength: 60 }, { okLabel: 'Empezar' })
+  if (name && name.trim()) startTrip(name.trim())
 }
 
 async function startTrip(store) {
   trip.store = store
   $('#tripOverlay').innerHTML = `
     <div class="trip-top"><button type="button" class="trip-close" onclick="closeTrip()" aria-label="Cerrar">✕</button><p class="trip-title">${esc(store)}</p><span></span></div>
-    <div class="trip-body"><div class="trip-card is-loading">${skel('skel-photo')}${skel('skel-line w80')}${skel('skel-line w40')}${skel('skel-big')}</div></div>`
+    <div class="trip-stage"><div class="trip-card is-loading">${skel('skel-photo')}${skel('skel-line w80')}${skel('skel-line w40')}${skel('skel-big')}</div></div>`
   try {
     const r = await api('/prices/session?store=' + encodeURIComponent(store))
     trip.deck = r.items
@@ -1683,10 +1698,12 @@ async function startTrip(store) {
 function renderTripCard() {
   const card = trip.deck[trip.index]
   if (!card) return renderTripSummary()
-  const next = trip.deck[trip.index + 1]
   const left = trip.deck.length - trip.index
   const sourceText = card.priceSource === 'paid' ? 'Lo que pagasteis la última vez' : card.priceSource === 'online' ? 'Precio de la tienda online' : 'Escribe el precio del lineal'
-  const photo = (c) => (c.product?.thumb ? `<img src="${esc(c.product.thumb)}" alt="" />` : `<span aria-hidden="true">${shopCat(c.category).emoji}</span>`)
+  const cat = shopCat(card.category)
+  const tint = (c) => 'aisle-' + (SHOP_EMOJI[c.category] ? c.category : 'otros')
+  // Las dos siguientes asoman por debajo, como un mazo.
+  const behind = trip.deck.slice(trip.index + 1, trip.index + 3)
   $('#tripOverlay').innerHTML = `
     <div class="trip-top">
       <button type="button" class="trip-close" onclick="finishTrip()" aria-label="Terminar">✕</button>
@@ -1694,33 +1711,42 @@ function renderTripCard() {
       <span class="trip-spent" aria-live="polite">${money(tripTotal())}</span>
     </div>
     <div class="trip-progress" aria-hidden="true"><i style="width:${Math.round((trip.index / trip.deck.length) * 100)}%"></i></div>
-    <p class="trip-left">${left === 1 ? 'Último producto' : `Quedan ${left} productos`}${card.here ? '' : ' · <strong>De otra tienda</strong>'}</p>
-    <div class="trip-stack">
-      ${next ? `<div class="trip-card is-next" aria-hidden="true"><div class="trip-photo">${photo(next)}</div></div>` : ''}
-      <article class="trip-card" id="tripCard" aria-label="${esc(card.name)}">
+    <div class="trip-stage">
+      ${behind.map((c, i) => `<div class="trip-card is-behind behind-${i + 1} ${tint(c)}" aria-hidden="true"></div>`).reverse().join('')}
+      <article class="trip-card ${tint(card)}" id="tripCard" aria-label="${esc(card.name)}">
         <span class="trip-stamp trip-stamp-yes" aria-hidden="true">Lo cojo</span>
         <span class="trip-stamp trip-stamp-no" aria-hidden="true">No está</span>
-        <div class="trip-photo">${photo(card)}</div>
-        <h2 class="trip-name">${esc(card.name)}</h2>
-        ${card.product ? `<p class="trip-product">${esc(card.product.name)}</p>` : ''}
-        <div class="trip-fields">
+        <div class="trip-card-head">
+          <span class="trip-aisle">${cat.emoji} ${esc(cat.name)}</span>
+          <span class="trip-count">${left === 1 ? 'Último' : `Quedan ${left}`}</span>
+        </div>
+        <div class="trip-art">
+          <span class="trip-blob" aria-hidden="true"></span>
+          ${card.product?.thumb ? `<img src="${esc(card.product.thumb)}" alt="" />` : `<span class="trip-emoji" aria-hidden="true">${cat.emoji}</span>`}
+        </div>
+        <div class="trip-text">
+          ${card.here ? '' : '<span class="trip-other">De otra tienda</span>'}
+          <h2 class="trip-name">${esc(card.name)}</h2>
+          ${card.product ? `<p class="trip-product">${esc(card.product.name)}</p>` : ''}
+        </div>
+        <div class="trip-panel">
           <label class="trip-field"><span>Precio por unidad</span>
-            <span class="trip-price"><input id="tripPrice" type="text" inputmode="decimal" autocomplete="off" value="${card.price ? card.price.toFixed(2).replace('.', ',') : ''}" placeholder="0,00" oninput="tripPriceChanged(this.value)" /> €</span>
+            <span class="trip-price"><input id="tripPrice" type="text" inputmode="decimal" autocomplete="off" value="${card.price ? card.price.toFixed(2).replace('.', ',') : ''}" placeholder="0,00" oninput="tripPriceChanged(this.value)" /><b>€</b></span>
             <small>${sourceText}</small>
           </label>
           <div class="trip-field"><span>Unidades</span>
-            <span class="qty-stepper trip-qty" role="group" aria-label="Unidades">
+            <span class="trip-qty" role="group" aria-label="Unidades">
               <button type="button" onclick="tripUnits(-1)" aria-label="Menos">−</button><span id="tripUnits">${card.units}</span><button type="button" onclick="tripUnits(1)" aria-label="Más">+</button>
             </span>
-            <small id="tripLine">${card.price ? money(card.price * card.units) : '—'}</small>
+            <small>Total <strong id="tripLine">${card.price ? money(card.price * card.units) : '—'}</strong></small>
           </div>
         </div>
       </article>
-    </div>
-    <div class="trip-actions">
-      <button type="button" class="trip-btn trip-no" onclick="tripDecide('skip')" aria-label="No lo cojo: se queda pendiente">✕</button>
-      <button type="button" class="trip-btn trip-undo" onclick="tripUndo()" aria-label="Deshacer" ${trip.history.length ? '' : 'disabled'}>↺</button>
-      <button type="button" class="trip-btn trip-yes" onclick="tripDecide('buy')" aria-label="Lo cojo">✓</button>
+      <div class="trip-actions">
+        <button type="button" class="trip-btn trip-no" onclick="tripDecide('skip')" aria-label="No lo cojo: se queda pendiente">✕</button>
+        <button type="button" class="trip-btn trip-undo" onclick="tripUndo()" aria-label="Deshacer" ${trip.history.length ? '' : 'disabled'}>↺</button>
+        <button type="button" class="trip-btn trip-yes" onclick="tripDecide('buy')" aria-label="Lo cojo">✓</button>
+      </div>
     </div>
     <p class="trip-hint">Desliza a la derecha si lo coges y a la izquierda si no está.</p>`
   bindTripSwipe()
