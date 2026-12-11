@@ -72,3 +72,13 @@ test('lee un .tar con nombres largos', () => {
   assert.equal(entries[0].name, long)
   assert.equal(entries[0].data.toString(), 'contenido')
 })
+
+test('buscar mientras se escribe, por pasillo y en otra cadena sin su marca blanca', () => {
+  const zones = m.zonesForPostalCode('28001')
+  const { items } = m.searchProducts(['mercadona', 'dia'], zones, { q: 'lech' })
+  assert.ok(items.length >= 2)
+  assert.ok(items.every((p) => /leche/i.test(p.name)), 'a medio escribir ya encuentra «leche»')
+  assert.ok(m.searchProducts(['mercadona'], zones, { cat: 'lacteos' }).items.every((p) => p.cat === 'lacteos'))
+  assert.equal(m.candidates('dia', 'es-default', 'Leche entera Hacendado')[0]?.sku, 'a', 'en Dia busca «leche entera»')
+  assert.equal(m.productCategory('Yogur de fresa'), 'lacteos')
+})

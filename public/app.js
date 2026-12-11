@@ -1132,6 +1132,7 @@ function shopTextChanged(value) {
   shopText = value
   shopDraftCats = {}
   updateShopPreview()
+  scheduleSuggest()
 }
 function setShopBatchStore(value) { shopBatchStore = value; updateShopPreview() }
 
@@ -1343,9 +1344,10 @@ function shopRow(i) {
     <div class="item-row ${bought ? 'is-bought' : ''}">
       <button type="button" class="shop-check" onclick="${bought ? `undoShopping('${i.id}')` : `toggleShopping('${i.id}')`}" aria-label="${bought ? 'Devolver a la lista' : 'Marcar como comprado'}: ${esc(i.name)}">${bought ? '✓' : ''}</button>
       <button type="button" class="item-main" onclick="openItemSheet('${i.id}')" aria-label="Ver ${esc(i.name)}">
+        ${itemThumbHtml(i)}
         <span class="item-copy">
           <span class="item-name">${esc(i.name)}</span>
-          ${meta ? `<span class="item-meta-line">${meta}</span>` : ''}
+          ${meta || itemPriceHtml(i) ? `<span class="item-meta-line">${itemPriceHtml(i)}${meta}</span>` : ''}
         </span>
       </button>
       ${bought ? '' : `
@@ -1381,10 +1383,231 @@ function shareShoppingWhatsApp() {
   window.open(`https://wa.me/?text=${encodeURIComponent(shoppingShareText())}`, '_blank', 'noopener')
 }
 
+// ---- precios dentro de la compra: sugerencias, tiendas y precio por producto ----
+const CHAIN_LABEL = { mercadona: 'Mercadona', dia: 'Dia', ahorramas: 'Ahorramas' }
+const chainDot = (c) => `<span class="chain-dot chain-${esc(c)}" aria-hidden="true"></span>`
+const skel = (cls = '') => `<span class="skel ${cls}" aria-hidden="true"></span>`
+// Foto del producto (solo Mercadona la publica) o, si no, el icono del pasillo.
+function productThumb(p, size = 44) {
+  if (p && p.thumb) return `<img class="pthumb" src="${esc(p.thumb)}" alt="" loading="lazy" width="${size}" height="${size}" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'pthumb pthumb-icon',textContent:'${shopCat(p.cat).emoji}'}))" />`
+  return `<span class="pthumb pthumb-icon" aria-hidden="true">${shopCat(p?.cat).emoji}</span>`
+}
+
+/* Precio de cada producto de la lista (idea 3): se pide en segundo plano y se guarda. */
+let shopPrices = null
+let shopPricesKey = ''
+let shopPricesLoading = false
+function pendingPriceKey() {
+  return DATA.shopping.filter((i) => i.status === 'pending').map((i) => `${i.id}:${i.name}:${i.qty}:${i.unit}`).join('|')
+}
+async function refreshShopPrices(force = false) {
+  const key = pendingPriceKey()
+  if (!key || isOffline || shopPricesLoading || (!force && key === shopPricesKey)) return
+  shopPricesLoading = true
+  shopPricesKey = key
+  try { shopPrices = await api('/prices/plan') } catch { shopPrices = null }
+  shopPricesLoading = false
+  if (currentTab === 'compras' && shopMode === 'list') renderView()
+}
+function itemBestOffer(itemId) {
+  const it = shopPrices?.items?.find((x) => x.id === itemId)
+  if (!it) return null
+  const chain = shopPrices.best?.assignment?.[itemId]
+  const offers = Object.entries(it.offers)
+  if (!offers.length) return null
+  const [c, o] = chain && it.offers[chain] ? [chain, it.offers[chain]] : offers.sort((a, b) => a[1].cost - b[1].cost)[0]
+  const withPhoto = o.thumb ? o : offers.map(([, x]) => x).find((x) => x.thumb)
+  return { chain: c, offer: o, thumb: withPhoto?.thumb || '' }
+}
+function basketCardHtml(pendingCount) {
+  if (!pendingCount) return ''
+  if (!shopPrices) {
+    return shopPricesLoading || !shopPricesKey
+      ? `<div class="basket-card is-loading" aria-label="Calculando precios">${skel('skel-line w60')}${skel('skel-big')}${skel('skel-line w80')}</div>`
+      : ''
+  }
+  if (!shopPrices.available) return ''
+  const best = shopPrices.best
+  const single = shopPrices.singles?.[0]
+  const saves = best && single && best.chains.length > 1 && best.missing <= single.missing ? single.total - best.total : 0
+  return `
+    <button type="button" class="basket-card" onclick="openPricePlan()">
+      <span class="basket-head"><span>💶 Tu compra ${best?.chains.length > 1 ? 'repartida en ' + best.chains.map((c) => CHAIN_LABEL[c]).join(' + ') : best ? 'en ' + CHAIN_LABEL[best.chains[0]] : ''}</span><strong>${best ? money(best.total) : '—'}</strong></span>
+      <span class="basket-pills">${(shopPrices.singles || []).map((s) => `<span class="basket-pill ${best && s.chains[0] === best.chains[0] && best.chains.length === 1 ? 'is-best' : ''}">${chainDot(s.chains[0])}${CHAIN_LABEL[s.chains[0]]} ${money(s.total)}${s.missing ? ` <em>${s.missing} sin precio</em>` : ''}</span>`).join('')}</span>
+      <span class="basket-foot">${saves > 0.009 ? `Repartiendo ahorras ${money(saves)}. ` : ''}${shopPrices.settings?.postalCode ? '' : 'Pon tu código postal para afinar. '}Ver detalle y elegir productos ›</span>
+    </button>`
+}
+function itemPriceHtml(item) {
+  if (item.status !== 'pending') return ''
+  if (!shopPrices) return shopPricesLoading ? skel('skel-chip') : ''
+  const best = itemBestOffer(item.id)
+  if (!best) return ''
+  return `<span class="price-chip">${chainDot(best.chain)}${CHAIN_LABEL[best.chain]} ${money(best.offer.cost)}</span>`
+}
+function itemThumbHtml(item) {
+  if (item.status !== 'pending' || !shopPrices) return ''
+  const best = itemBestOffer(item.id)
+  return best?.thumb ? `<img class="pthumb pthumb-sm" src="${esc(best.thumb)}" alt="" loading="lazy" width="36" height="36" onerror="this.remove()" />` : ''
+}
+
+/* Sugerencias mientras se escribe (idea 1). */
+let suggestTimer = null
+let suggestSeq = 0
+let suggestItems = []
+function scheduleSuggest() {
+  const box = document.getElementById('shopSuggest')
+  if (!box) return
+  const parsed = parseShopText(shopText)
+  clearTimeout(suggestTimer)
+  if (parsed.length !== 1 || parsed[0].name.length < 2 || /[,;\n]/.test(shopText) || isOffline) { box.innerHTML = ''; suggestItems = []; return }
+  const q = parsed[0].name
+  const usual = usualMatches(q)
+  box.innerHTML = suggestHtml(usual, null)
+  suggestTimer = setTimeout(async () => {
+    const seq = ++suggestSeq
+    try {
+      const r = await api(`/prices/search?q=${encodeURIComponent(q)}&limit=6`)
+      if (seq !== suggestSeq || !document.getElementById('shopSuggest')) return
+      suggestItems = r.items || []
+      document.getElementById('shopSuggest').innerHTML = suggestHtml(usual, r)
+    } catch { if (seq === suggestSeq && document.getElementById('shopSuggest')) document.getElementById('shopSuggest').innerHTML = suggestHtml(usual, { items: [] }) }
+  }, 220)
+}
+// Lo que la casa ya ha comprado alguna vez y empieza igual.
+function usualMatches(q) {
+  const n = normName(q)
+  return (DATA.productMemory || []).filter((m) => normName(m.name).includes(n)).slice(0, 2)
+}
+function suggestHtml(usual, result) {
+  const items = result?.items || []
+  const cheapest = Math.min(...items.filter((p) => p.refPrice).map((p) => p.refPrice))
+  return `<div class="suggest-box" role="listbox" aria-label="Sugerencias">
+    ${usual.map((m, i) => `<button type="button" class="sug-row" onclick="addUsual(${i})">
+      <span class="pthumb pthumb-icon" aria-hidden="true">${shopCat(m.category).emoji}</span>
+      <span class="sug-copy"><span class="sug-name">${esc(m.name)}</span><span class="sug-sub"><span class="mini-tag tag-usual">Lo de siempre</span>${m.store ? ` ${esc(m.store)}` : ''}</span></span>
+    </button>`).join('')}
+    ${!result ? [1, 2, 3].map(() => `<div class="sug-row">${skel('skel-thumb')}<span class="sug-copy">${skel('skel-line w80')}${skel('skel-line w40')}</span>${skel('skel-line w20')}</div>`).join('') : ''}
+    ${items.map((p, i) => `<button type="button" class="sug-row" onclick="addSuggestProduct(${i})">
+      ${productThumb(p)}
+      <span class="sug-copy"><span class="sug-name">${esc(p.name)}</span>
+        <span class="sug-sub">${p.refPrice === cheapest ? `<span class="mini-tag tag-best">Más barato por ${esc(p.refFormat || 'ud')}</span> ` : ''}${p.discounted ? '<span class="mini-tag tag-offer">Oferta</span> ' : ''}${p.refPrice ? `${money(p.refPrice)}/${esc(p.refFormat || 'ud')}` : ''}</span></span>
+      <span class="sug-price">${money(p.price)}<small>${chainDot(p.chain)}${CHAIN_LABEL[p.chain]}</small></span>
+    </button>`).join('')}
+    ${result && !items.length && !usual.length ? '<p class="sug-empty">No lo encontramos en las tiendas. Pulsa «Añadir» para apuntarlo tal cual.</p>' : ''}
+  </div>`
+}
+function addUsual(index) {
+  const m = usualMatches(parseShopText(shopText)[0]?.name || '')[index]
+  if (!m) return
+  const typed = parseShopText(shopText)[0]
+  sendShopItems([{ name: m.name, qty: typed?.qty || m.qty || 1, unit: typed?.unit || m.unit || 'ud', category: m.category }])
+}
+async function addSuggestProduct(index) {
+  const p = suggestItems[index]
+  const typed = parseShopText(shopText)[0]
+  if (!p) return
+  await addMarketProduct(p, typed?.qty || 1, typed?.unit || 'ud')
+  shopText = ''
+  shopDraftCats = {}
+  const field = document.getElementById('quickShopInput')
+  if (field) { field.value = ''; field.focus() }
+  updateShopPreview()
+}
+// Apunta un producto concreto de una tienda y recuerda esa elección para comparar.
+async function addMarketProduct(p, qty = 1, unit = 'ud') {
+  try {
+    const r = await api('/shopping/bulk', { method: 'POST', body: { items: [{ name: p.name, qty, unit, category: p.cat }] } })
+    api('/prices/pick', { method: 'PUT', body: { name: p.name, chain: p.chain, sku: p.sku } }).catch(() => {})
+    await loadData()
+    toast(r.count ? `«${p.name}» añadido (${CHAIN_LABEL[p.chain]})` : `«${p.name}» ya estaba en la lista`, 'ok')
+    return true
+  } catch (e) { toast(e.message, 'error'); return false }
+}
+
+/* Explorar tiendas por pasillo (idea 2). */
+const explore = { chain: '', cat: '', q: '', offers: false, items: [], hasMore: false, loading: false, seq: 0 }
+let exploreTimer = null
+function renderExploreShop() {
+  const chains = shopPrices?.settings?.chains || Object.keys(CHAIN_LABEL)
+  if (!explore.chain && !explore.offers) explore.chain = chains[0]
+  const cats = DATA.categories?.shop || []
+  return `
+    <div class="explore">
+      <div class="explore-chains" role="group" aria-label="Tienda">
+        ${chains.map((c) => `<button type="button" class="chip-filter ${!explore.offers && explore.chain === c ? 'is-active' : ''}" aria-pressed="${!explore.offers && explore.chain === c}" onclick="setExplore({ chain: '${c}', offers: false })">${chainDot(c)}${CHAIN_LABEL[c]}</button>`).join('')}
+        <button type="button" class="chip-filter ${explore.offers ? 'is-active' : ''}" aria-pressed="${explore.offers}" onclick="setExplore({ offers: true })">🏷️ Ofertas</button>
+      </div>
+      <div class="chip-row explore-cats" role="group" aria-label="Pasillo">
+        <button type="button" class="chip-filter ${!explore.cat ? 'is-active' : ''}" aria-pressed="${!explore.cat}" onclick="setExplore({ cat: '' })">🛒 Todo</button>
+        ${cats.filter((c) => c.slug !== 'otros').map((c) => `<button type="button" class="chip-filter ${explore.cat === c.slug ? 'is-active' : ''}" aria-pressed="${explore.cat === c.slug}" onclick="setExplore({ cat: '${c.slug}' })">${esc(c.emoji || '📦')} ${esc(c.label)}</button>`).join('')}
+      </div>
+      <input id="exploreSearch" type="search" class="quick-input" placeholder="Buscar en ${explore.offers ? 'las ofertas' : esc(CHAIN_LABEL[explore.chain] || 'la tienda')}…" value="${esc(explore.q)}" oninput="exploreSearchChanged(this.value)" aria-label="Buscar productos" />
+      <div id="exploreGrid" class="explore-grid">${exploreGridHtml()}</div>
+      <p class="price-credit">Precios de la tienda online del ${esc(priceDate(shopPrices?.capturedAt || ''))} (${esc(shopPrices?.source?.name || 'OpenCesta')}). Solo Mercadona publica fotos de sus productos.</p>
+    </div>`
+}
+function exploreGridHtml() {
+  const pendingNames = new Set(DATA.shopping.filter((i) => i.status === 'pending').map((i) => normName(i.name)))
+  const cards = explore.items.map((p, i) => {
+    const inList = pendingNames.has(normName(p.name))
+    return `<article class="pcard">
+      <div class="pcard-photo ${p.thumb ? 'has-img' : ''}">${p.thumb ? `<img src="${esc(p.thumb)}" alt="" loading="lazy" onerror="this.parentNode.textContent='${shopCat(p.cat).emoji}'" />` : `<span aria-hidden="true">${shopCat(p.cat).emoji}</span>`}</div>
+      ${p.discounted ? '<span class="mini-tag tag-offer pcard-tag">Oferta</span>' : ''}
+      <p class="pcard-name">${esc(p.name)}</p>
+      ${explore.offers ? `<p class="pcard-chain">${chainDot(p.chain)}${CHAIN_LABEL[p.chain]}</p>` : ''}
+      <div class="pcard-foot">
+        <span><strong>${money(p.price)}</strong>${p.refPrice ? `<span class="pcard-ref">${money(p.refPrice)}/${esc(p.refFormat || 'ud')}</span>` : ''}</span>
+        <button type="button" class="pcard-add ${inList ? 'is-added' : ''}" onclick="exploreAdd(${i})" aria-label="${inList ? 'Ya está en la lista' : 'Añadir'}: ${esc(p.name)}" ${inList ? 'disabled' : ''}>${inList ? '✓' : '+'}</button>
+      </div>
+    </article>`
+  }).join('')
+  const skeletons = explore.loading ? Array.from({ length: explore.items.length ? 4 : 8 }, () => `<div class="pcard" aria-hidden="true">${skel('skel-photo')}${skel('skel-line w80')}${skel('skel-line w40')}</div>`).join('') : ''
+  const empty = !explore.loading && !explore.items.length ? '<p class="sug-empty" style="grid-column:1/-1;">No hay productos así aquí. Prueba otro pasillo u otra palabra.</p>' : ''
+  const more = !explore.loading && explore.hasMore ? '<button type="button" class="btn-ghost explore-more" onclick="loadExplore(true)">Ver más productos</button>' : ''
+  return cards + skeletons + empty + more
+}
+function setExplore(patch) {
+  Object.assign(explore, patch)
+  renderView()
+  loadExplore()
+}
+function exploreSearchChanged(value) {
+  explore.q = value
+  clearTimeout(exploreTimer)
+  exploreTimer = setTimeout(() => loadExplore(), 250)
+}
+async function loadExplore(more = false) {
+  const seq = ++explore.seq
+  explore.loading = true
+  if (!more) explore.items = []
+  const grid = () => document.getElementById('exploreGrid')
+  if (grid()) grid().innerHTML = exploreGridHtml()
+  const params = new URLSearchParams({ limit: '24', offset: String(more ? explore.items.length : 0) })
+  if (explore.offers) params.set('offers', '1')
+  else params.set('chain', explore.chain)
+  if (explore.cat) params.set('cat', explore.cat)
+  if (explore.q.trim()) params.set('q', explore.q.trim())
+  try {
+    const r = await api('/prices/search?' + params)
+    if (seq !== explore.seq) return
+    explore.items = more ? [...explore.items, ...r.items] : r.items
+    explore.hasMore = r.hasMore
+  } catch (e) {
+    if (seq !== explore.seq) return
+    toast(e.message || 'Hace falta conexión para ver las tiendas.', 'error')
+  }
+  explore.loading = false
+  if (grid()) grid().innerHTML = exploreGridHtml()
+}
+async function exploreAdd(index) {
+  const p = explore.items[index]
+  if (p && (await addMarketProduct(p)) && document.getElementById('exploreGrid')) document.getElementById('exploreGrid').innerHTML = exploreGridHtml()
+}
+
 // ---- ¿Dónde sale más barato? (precios de OpenCesta) ----
 let pricePlan = null
 async function openPricePlan() {
-  $('#modalBody').innerHTML = '<p class="hint">Buscando precios…</p>'
+  $('#modalBody').innerHTML = `<div class="basket-card is-loading" aria-label="Calculando precios">${skel('skel-line w60')}${skel('skel-big')}${skel('skel-line w80')}</div>${[1, 2, 3, 4].map(() => `<div class="sug-row">${skel('skel-thumb')}<span class="sug-copy">${skel('skel-line w80')}${skel('skel-line w40')}</span></div>`).join('')}`
   openModal('¿Dónde sale más barato?')
   await loadPricePlan()
 }
@@ -1490,6 +1713,7 @@ async function pickPrice(itemId, chain, sku) {
   try {
     await api('/prices/pick', { method: 'PUT', body: { name: it.name, chain, sku } })
     await loadPricePlan()
+    shopPrices = pricePlan
   } catch (e) { toast(e.message, 'error') }
 }
 async function applyPricePlan() {
@@ -1532,8 +1756,14 @@ function renderShopping() {
   const modeTabs = `
     <div class="shop-tabs" role="tablist" aria-label="Compras">
       <button type="button" role="tab" aria-selected="${shopMode === 'list'}" class="${shopMode === 'list' ? 'is-active' : ''}" onclick="setShopMode('list')">🛒 Lista</button>
-      <button type="button" role="tab" aria-selected="${shopMode === 'menu'}" class="${shopMode === 'menu' ? 'is-active' : ''}" onclick="setShopMode('menu')">${isFull() ? '🍽️' : '🔒'} Menú semanal</button>
+      <button type="button" role="tab" aria-selected="${shopMode === 'explore'}" class="${shopMode === 'explore' ? 'is-active' : ''}" onclick="setShopMode('explore')">🏬 Tiendas</button>
+      <button type="button" role="tab" aria-selected="${shopMode === 'menu'}" class="${shopMode === 'menu' ? 'is-active' : ''}" onclick="setShopMode('menu')">${isFull() ? '🍽️' : '🔒'} Menú</button>
     </div>`
+  if (shopMode === 'explore') {
+    if (!explore.items.length && !explore.loading) setTimeout(() => loadExplore(), 0)
+    return `<section class="panel shop" aria-labelledby="shoppingTitle"><h2 class="sr-only" id="shoppingTitle">Productos de cada tienda</h2>${modeTabs}${renderExploreShop()}</section>`
+  }
+  if (pending.length) setTimeout(() => refreshShopPrices(), 0)
   if (shopMode === 'menu' && isFull()) {
     return `<section class="panel shop" aria-labelledby="shoppingTitle"><h2 class="sr-only" id="shoppingTitle">Menú semanal</h2>${modeTabs}${renderMenu()}</section>`
   }
@@ -1546,6 +1776,7 @@ function renderShopping() {
           <input id="quickShopInput" type="text" autocomplete="off" enterkeyhint="done" value="${esc(shopText)}" oninput="shopTextChanged(this.value)" placeholder="¿Qué falta? Ej. 2 leche, pan…" class="quick-input" aria-label="Añadir productos" />
           <button id="shopAddBtn" type="submit" class="btn-primary" ${parsedCount ? '' : 'disabled'}>${parsedCount > 1 ? `Añadir ${parsedCount}` : 'Añadir'}</button>
         </div>
+        <div id="shopSuggest"></div>
         <div id="shopPreview">${shopPreviewHtml()}</div>
       </form>
 
@@ -1563,7 +1794,7 @@ function renderShopping() {
         <span class="panel-hint">${pending.length} por comprar</span>
         ${pending.length ? '<button type="button" class="btn-whatsapp btn-wa-mini" onclick="shareShoppingWhatsApp()" aria-label="Enviar la lista por WhatsApp">📤 WhatsApp</button>' : ''}
       </div>
-      ${pending.length ? '<button type="button" class="price-cta" onclick="openPricePlan()"><span aria-hidden="true">💶</span><span><strong>¿Dónde sale más barato?</strong><span class="price-cta-sub">Compara tu lista en Mercadona, Dia y Ahorramas</span></span><span class="chev" aria-hidden="true">›</span></button>' : ''}
+      ${basketCardHtml(pending.length)}
       ${stores.length ? `
         <div class="chip-row shop-filters" role="group" aria-label="Filtrar por tienda">
           ${[['all', 'Todas'], ...stores.map((s) => [s, s]), ['__none', 'Sin tienda']].map(([k, v], idx) => `

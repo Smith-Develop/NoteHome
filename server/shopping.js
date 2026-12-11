@@ -27,16 +27,15 @@ const RULES = (() => {
     if (!Array.isArray(words)) continue
     for (const word of words) rules.push([normName(word), category])
   }
-  return rules.sort((a, b) => b[0].length - a[0].length)
+  // Las palabras cortas («pan», «sal», «té») solo cuentan enteras.
+  return rules
+    .sort((a, b) => b[0].length - a[0].length)
+    .map(([word, category]) => [new RegExp(word.length <= 3 ? `(^| )${word}(s|es)?( |$)` : `(^| )${word}`), category])
 })()
 
-function dictionaryCategory(name) {
+export function dictionaryCategory(name) {
   const n = normName(name)
-  for (const [word, category] of RULES) {
-    // Las palabras cortas («pan», «sal», «té») solo cuentan enteras.
-    const pattern = word.length <= 3 ? `(^| )${word}(s|es)?( |$)` : `(^| )${word}`
-    if (new RegExp(pattern).test(n)) return category
-  }
+  for (const [re, category] of RULES) if (re.test(n)) return category
   return null
 }
 

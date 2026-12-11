@@ -3,6 +3,7 @@ import { parquetReadObjects } from 'hyparquet'
 import { decompress as zstd } from 'fzstd'
 import { db, nowIso } from './db.js'
 import { getSetting, saveSetting } from './settings.js'
+import { dictionaryCategory } from './shopping.js'
 
 // Precios de supermercados para la lista de la compra.
 // Fuente: OpenCesta (https://github.com/ruvelro/opencesta), dataset abierto con
@@ -46,6 +47,12 @@ CREATE TABLE IF NOT EXISTS price_picks (
   sku TEXT NOT NULL,
   PRIMARY KEY (household_id, item_key, chain)
 );`)
+try {
+  // Pasillo de la app (frutas, lácteos…) de cada producto, para explorar las tiendas.
+  db.exec('ALTER TABLE market_prices ADD COLUMN cat TEXT')
+} catch {
+  /* la columna ya existe */
+}
 
 /* ---------------- texto ---------------- */
 
@@ -72,6 +79,9 @@ export const tokens = (s) =>
     .filter((w) => w && !STOP.has(w) && !/^\d/.test(w))
     .map(stem)
 export const itemKey = (name) => tokens(name).join(' ')
+// Pasillo por las primeras palabras («Yogur de fresa» es lácteo, no fruta) y, si no, por el nombre entero.
+export const productCategory = (name) =>
+  dictionaryCategory(String(name).split(/\s+/).slice(0, 2).join(' ')) || dictionaryCategory(name) || 'otros'
 
 /* ---------------- datos en memoria ---------------- */
 
@@ -93,8 +103,8 @@ function rowsFor(chain, zone) {
 // Guarda los precios de una cadena y zona, sustituyendo los anteriores.
 export function storeRows(chain, zone, rows) {
   const insert = db.prepare(
-    `INSERT INTO market_prices (chain, zone, sku, name, tokens, price, ref_price, ref_format, is_pack, discounted, url, thumb, captured_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO market_prices (chain, zone, sku, name, tokens, price, ref_price, ref_format, is_pack, discounted, url, thumb, captured_at, cat)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
   db.exec('BEGIN')
   try {
@@ -117,6 +127,7 @@ export function storeRows(chain, zone, rows) {
         typeof r.url === 'string' && /^https:\/\//.test(r.url) ? r.url : null,
         typeof r.thumbnail === 'string' && /^https:\/\//.test(r.thumbnail) ? r.thumbnail : null,
         String(r.captured_at || '').slice(0, 10),
+        productCategory(r.display_name),
       )
       n++
     }
@@ -135,10 +146,18 @@ export function storeRows(chain, zone, rows) {
 // Se exige que el producto empiece por la misma palabra («leche…»), para no
 // confundir «plátano» con «barritas de plátano».
 export function candidates(chain, zone, name, limit = 8) {
-  const want = tokens(name)
+  // La marca blanca de otra cadena no se busca («Leche entera Hacendado» en Dia
+  // es «leche entera»), y si no hay nada se van quitando palabras del final.
+  let want = tokens(name).filter((w, i) => i === 0 || !HOUSE.has(w))
   if (!want.length) return []
   const has = (t, w) => t.some((x) => x === w || (w.length >= 4 && x.startsWith(w)))
-  let list = rowsFor(chain, zone).filter((p) => p.t[0] === want[0] && want.every((w) => has(p.t, w)))
+  const rows = rowsFor(chain, zone)
+  let list = []
+  for (;;) {
+    list = rows.filter((p) => p.t[0] === want[0] && want.every((w) => has(p.t, w)))
+    if (list.length || want.length <= 2) break
+    want = want.slice(0, -1)
+  }
   if (!list.length) return []
   const extra = (p) => p.t.filter((x) => !want.some((w) => x === w || x.startsWith(w)) && !HOUSE.has(x)).length
   // Se compara dentro del formato más habitual (€/kg, €/L…), sin packs si hay otra opción.
@@ -162,6 +181,36 @@ export function candidates(chain, zone, name, limit = 8) {
     .slice(0, limit)
 }
 
+const AISLES = ['frutas', 'verduras', 'lacteos', 'panaderia', 'carnes', 'despensa', 'congelados', 'bebidas', 'higiene', 'limpieza', 'bebe', 'mascotas', 'otros']
+// Búsqueda para sugerir mientras se escribe y para explorar una tienda.
+// La última palabra vale a medio escribir («lech» → leche).
+export function searchProducts(chains, zones, { q = '', cat = '', offers = false, limit = 8, offset = 0 } = {}) {
+  const words = tokens(q)
+  const raw = normText(q).split(' ').filter(Boolean)
+  const last = raw[raw.length - 1] || ''
+  const match = (p) =>
+    words.every((w, i) => p.t.some((x) => x === w || x.startsWith(i === words.length - 1 ? normText(last).slice(0, Math.max(2, last.length)) : w)))
+  let list = []
+  for (const chain of chains) {
+    for (const p of rowsFor(chain, zones[chain])) {
+      if (cat && p.cat !== cat) continue
+      if (offers && !p.discounted) continue
+      if (words.length && !match(p)) continue
+      list.push(p)
+    }
+  }
+  const head = (p) => (words.length && p.t[0] && p.t[0].startsWith(words[0].slice(0, 3)) ? 0 : 1)
+  // A medio escribir, la palabra más corta que encaja («lech» → leche antes que lechuga).
+  const near = (p) => (words.length === 1 && p.t[0] ? Math.abs(p.t[0].length - words[0].length) : 0)
+  const size = (p) => p.t.length
+  if (!words.length) {
+    // Sin búsqueda: como en el súper, pasillo a pasillo y por nombre.
+    const aisle = (p) => (AISLES.includes(p.cat) ? AISLES.indexOf(p.cat) : AISLES.length)
+    list.sort((a, b) => aisle(a) - aisle(b) || a.name.localeCompare(b.name, 'es'))
+  } else list.sort((a, b) => head(a) - head(b) || near(a) - near(b) || size(a) - size(b) || (a.ref_price ?? a.price) - (b.ref_price ?? b.price))
+  return { items: list.slice(offset, offset + limit), total: list.length }
+}
+
 const BASE_UNITS = { kg: ['kg', 1], g: ['kg', 0.001], L: ['l', 1], ml: ['l', 0.001] }
 const round2 = (n) => Math.round(n * 100) / 100
 // Lo que costaría la cantidad apuntada: por peso o volumen si se puede, si no por unidades.
@@ -178,6 +227,8 @@ export function costFor(product, qty = 1, unit = 'ud') {
 }
 
 const publicProduct = (p, qty, unit) => ({
+  chain: p.chain,
+  cat: p.cat || 'otros',
   sku: p.sku,
   name: p.name,
   price: p.price,
@@ -321,6 +372,14 @@ export function importPrices({ force = false } = {}) {
 
 // Al arrancar y cada 3 horas: si hay un paquete nuevo (sale una vez al día), se importa.
 export function schedulePriceImports() {
+  const missing = db.prepare('SELECT rowid AS id, name FROM market_prices WHERE cat IS NULL').all()
+  if (missing.length) {
+    const set = db.prepare('UPDATE market_prices SET cat = ? WHERE rowid = ?')
+    db.exec('BEGIN')
+    for (const r of missing) set.run(productCategory(r.name), r.id)
+    db.exec('COMMIT')
+    cache.clear()
+  }
   if (process.env.PRICES_IMPORT === 'off') return
   const run = () => importPrices().catch(() => {})
   setTimeout(run, 15_000).unref()
@@ -362,6 +421,22 @@ export function registerPriceRoutes(app, { auth, adminAuth, broadcast, clean }) 
     })
     const plan = bestPlan(items, settings.chains, Math.min(2, settings.chains.length))
     res.json({ ...meta(), settings, chains: CHAINS, items, ...plan })
+  })
+
+  app.get('/api/prices/search', auth, (req, res) => {
+    const settings = householdPriceSettings(req.household.id)
+    const chain = String(req.query.chain || '')
+    const chains = CHAINS[chain] ? [chain] : settings.chains
+    const limit = Math.min(48, Math.max(1, Number(req.query.limit) || 8))
+    const offset = Math.max(0, Number(req.query.offset) || 0)
+    const { items, total } = searchProducts(chains, settings.zones, {
+      q: clean(req.query.q, 80),
+      cat: clean(req.query.cat, 40),
+      offers: req.query.offers === '1',
+      limit,
+      offset,
+    })
+    res.json({ ...meta(), items: items.map((p) => publicProduct(p, 1, 'ud')), total, hasMore: offset + items.length < total })
   })
 
   app.get('/api/prices/options', auth, (req, res) => {
