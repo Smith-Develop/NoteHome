@@ -82,3 +82,14 @@ test('buscar mientras se escribe, por pasillo y en otra cadena sin su marca blan
   assert.equal(m.candidates('dia', 'es-default', 'Leche entera Hacendado')[0]?.sku, 'a', 'en Dia busca «leche entera»')
   assert.equal(m.productCategory('Yogur de fresa'), 'lacteos')
 })
+
+test('reparte entre todas las tiendas si así sale más barato', () => {
+  const items = [
+    { id: 'a', offers: { mercadona: { cost: 1 }, dia: { cost: 2 }, ahorramas: { cost: 3 } } },
+    { id: 'b', offers: { mercadona: { cost: 3 }, dia: { cost: 1 }, ahorramas: { cost: 3 } } },
+    { id: 'c', offers: { mercadona: { cost: 3 }, dia: { cost: 3 }, ahorramas: { cost: 1 } } },
+  ]
+  const { best } = m.bestPlan(items, ['mercadona', 'dia', 'ahorramas'])
+  assert.deepEqual(best.chains, ['mercadona', 'dia', 'ahorramas'])
+  assert.equal(best.total, 3)
+})

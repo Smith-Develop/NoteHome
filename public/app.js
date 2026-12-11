@@ -972,7 +972,6 @@ function renderView() {
 
 let shopText = ''          // lo escrito en la barra (sobrevive a las recargas)
 let shopDraftCats = {}     // categoría elegida a mano en la vista previa, por índice
-let shopBatchStore = ''    // tienda para todo lo que se va a añadir
 let shopView = (() => { try { return localStorage.getItem('notehome.shopView') || 'aisle' } catch { return 'aisle' } })()
 let SHOP_EMOJI = {}
 let DICT_RULES = null
@@ -1097,7 +1096,6 @@ function frequentSuggestions() {
 function shopPreviewHtml() {
   const parsed = parseShopText(shopText)
   if (!parsed.length) return ''
-  const stores = knownStores()
   return `
     <div class="shop-preview" aria-live="polite">
       ${parsed.map((p, i) => {
@@ -1109,11 +1107,6 @@ function shopPreviewHtml() {
         </button>`
       }).join('')}
       <p class="shop-preview-hint">Toca un producto para cambiar su categoría.</p>
-      ${stores.length ? `
-        <div class="chip-row" role="group" aria-label="Tienda para lo que vas a añadir">
-          <span class="chip-row-label">Tienda:</span>
-          ${['', ...stores].map((s) => `<button type="button" class="chip-filter ${shopBatchStore === s ? 'is-active' : ''}" onclick="setShopBatchStore(${s ? `knownStores()[${stores.indexOf(s)}]` : "''"})">${s ? esc(s) : 'La de siempre'}</button>`).join('')}
-        </div>` : ''}
     </div>`
 }
 
@@ -1125,7 +1118,8 @@ function updateShopPreview() {
   const btn = document.getElementById('shopAddBtn')
   if (btn) {
     btn.disabled = !n
-    btn.textContent = n > 1 ? `Añadir ${n}` : 'Añadir'
+    btn.textContent = n > 1 ? String(n) : '+'
+    btn.setAttribute('aria-label', n > 1 ? `Añadir ${n} productos` : 'Añadir')
   }
 }
 function shopTextChanged(value) {
@@ -1134,7 +1128,6 @@ function shopTextChanged(value) {
   updateShopPreview()
   scheduleSuggest()
 }
-function setShopBatchStore(value) { shopBatchStore = value; updateShopPreview() }
 
 function openShopCategoryPicker(index) {
   const p = parseShopText(shopText)[index]
@@ -1168,7 +1161,6 @@ async function addFromBar(e) {
     qty: p.qty,
     unit: p.unit,
     category: shopDraftCats[i] || guessShopCategory(p.name).cat,
-    ...(shopBatchStore ? { stores: [shopBatchStore] } : {}),
   }))
   await sendShopItems(items)
 }
@@ -1178,7 +1170,6 @@ async function sendShopItems(items) {
     const result = await api('/shopping/bulk', { method: 'POST', body: { items } })
     shopText = ''
     shopDraftCats = {}
-    shopBatchStore = ''
     await loadData()
     toast(result.count === 1 ? `«${items.length === 1 ? items[0].name : 'Producto'}» añadido` : `Añadidos ${result.count}${result.skipped ? ` · ${result.skipped} ya estaba${result.skipped > 1 ? 'n' : ''}` : ''}`, 'ok')
     const field = document.getElementById('quickShopInput')
@@ -1332,30 +1323,29 @@ async function mealsToShopping(ids) {
 // ---- lista ----
 function shopRow(i) {
   const bought = i.status === 'bought'
-  const c = shopCat(i.category)
-  const meta = [
-    i.priority && !bought ? '<span class="meta-urgent">Urgente</span>' : '',
-    shopView === 'store' || bought ? `${c.emoji} ${esc(c.name)}` : '',
-    shopView === 'aisle' && !bought ? esc(itemStores(i).join(', ')) : '',
-    bought ? `${esc(memberById(i.boughtBy)?.name || 'Alguien')} · ${relTime(i.boughtAt)}` : '',
-    i.note && !bought ? esc(i.note) : '',
-  ].filter(Boolean).join(' · ')
+  const best = bought ? null : shopPrices ? itemBestOffer(i.id) : null
+  const qty = qtyLabel(i.qty, i.unit)
+  const sub = bought
+    ? `${esc(memberById(i.boughtBy)?.name || 'Alguien')} · ${relTime(i.boughtAt)}`
+    : [
+        i.priority ? '<span class="meta-urgent">Urgente</span>' : '',
+        qty ? esc(qty) : '',
+        itemStores(i).length ? esc(itemStores(i).join(', ')) : '',
+        best ? `más barato en ${esc(CHAIN_LABEL[best.chain] || best.chain)}` : '',
+        i.note ? esc(i.note) : '',
+      ].filter(Boolean).join(' · ')
+  const price = bought ? '' : best ? `<span class="srow-price">${money(best.offer.cost)}</span>` : shopPricesLoading && !shopPrices ? skel('skel-chip') : ''
   return `
-    <div class="item-row ${bought ? 'is-bought' : ''}">
-      <button type="button" class="shop-check" onclick="${bought ? `undoShopping('${i.id}')` : `toggleShopping('${i.id}')`}" aria-label="${bought ? 'Devolver a la lista' : 'Marcar como comprado'}: ${esc(i.name)}">${bought ? '✓' : ''}</button>
-      <button type="button" class="item-main" onclick="openItemSheet('${i.id}')" aria-label="Ver ${esc(i.name)}">
-        ${itemThumbHtml(i)}
-        <span class="item-copy">
-          <span class="item-name">${esc(i.name)}</span>
-          ${meta || itemPriceHtml(i) ? `<span class="item-meta-line">${itemPriceHtml(i)}${meta}</span>` : ''}
-        </span>
-      </button>
-      ${bought ? '' : `
-        <span class="qty-stepper" role="group" aria-label="Cantidad de ${esc(i.name)}">
-          <button type="button" onclick="shopStep('${i.id}', -1)" aria-label="Menos">−</button>
-          <span>${esc(fmtQty(i.qty, i.unit))}</span>
-          <button type="button" onclick="shopStep('${i.id}', 1)" aria-label="Más">+</button>
-        </span>`}
+    <div class="srow-wrap" data-id="${i.id}" data-bought="${bought ? 1 : 0}">
+      <div class="srow-bg" aria-hidden="true"><span class="srow-bg-yes">${bought ? '↺ A la lista' : '✓ Al carro'}</span><span class="srow-bg-no">Quitar ✕</span></div>
+      <div class="srow ${bought ? 'is-bought' : ''}">
+        <button type="button" class="srow-check" onclick="${bought ? `undoShopping('${i.id}')` : `toggleShopping('${i.id}')`}" aria-label="${bought ? 'Devolver a la lista' : 'Marcar como comprado'}: ${esc(i.name)}">✓</button>
+        <button type="button" class="srow-main" onclick="openItemSheet('${i.id}')" aria-label="Editar ${esc(i.name)}">
+          ${bought ? '' : itemThumbHtml(i)}
+          <span class="srow-copy"><span class="srow-name">${esc(i.name)}</span>${sub ? `<span class="srow-sub">${sub}</span>` : ''}</span>
+          ${price}
+        </button>
+      </div>
     </div>`
 }
 
@@ -1419,31 +1409,6 @@ function itemBestOffer(itemId) {
   const withPhoto = o.thumb ? o : offers.map(([, x]) => x).find((x) => x.thumb)
   return { chain: c, offer: o, thumb: withPhoto?.thumb || '' }
 }
-function basketCardHtml(pendingCount) {
-  if (!pendingCount) return ''
-  if (!shopPrices) {
-    return shopPricesLoading || !shopPricesKey
-      ? `<div class="basket-card is-loading" aria-label="Calculando precios">${skel('skel-line w60')}${skel('skel-big')}${skel('skel-line w80')}</div>`
-      : ''
-  }
-  if (!shopPrices.available) return ''
-  const best = shopPrices.best
-  const single = shopPrices.singles?.[0]
-  const saves = best && single && best.chains.length > 1 && best.missing <= single.missing ? single.total - best.total : 0
-  return `
-    <button type="button" class="basket-card" onclick="openPricePlan()">
-      <span class="basket-head"><span>💶 Tu compra ${best?.chains.length > 1 ? 'repartida en ' + best.chains.map((c) => CHAIN_LABEL[c]).join(' + ') : best ? 'en ' + CHAIN_LABEL[best.chains[0]] : ''}</span><strong>${best ? money(best.total) : '—'}</strong></span>
-      <span class="basket-pills">${(shopPrices.singles || []).map((s) => `<span class="basket-pill ${best && s.chains[0] === best.chains[0] && best.chains.length === 1 ? 'is-best' : ''}">${chainDot(s.chains[0])}${CHAIN_LABEL[s.chains[0]]} ${money(s.total)}${s.missing ? ` <em>${s.missing} sin precio</em>` : ''}</span>`).join('')}</span>
-      <span class="basket-foot">${saves > 0.009 ? `Repartiendo ahorras ${money(saves)}. ` : ''}${shopPrices.settings?.postalCode ? '' : 'Pon tu código postal para afinar. '}Ver detalle y elegir productos ›</span>
-    </button>`
-}
-function itemPriceHtml(item) {
-  if (item.status !== 'pending') return ''
-  if (!shopPrices) return shopPricesLoading ? skel('skel-chip') : ''
-  const best = itemBestOffer(item.id)
-  if (!best) return ''
-  return `<span class="price-chip">${chainDot(best.chain)}${CHAIN_LABEL[best.chain]} ${money(best.offer.cost)}</span>`
-}
 function itemThumbHtml(item) {
   if (item.status !== 'pending' || !shopPrices) return ''
   const best = itemBestOffer(item.id)
@@ -1459,6 +1424,15 @@ function scheduleSuggest() {
   if (!box) return
   const parsed = parseShopText(shopText)
   clearTimeout(suggestTimer)
+  // Barra vacía: lo de siempre, para añadirlo con un toque.
+  if (!shopText.trim()) {
+    const frequent = frequentSuggestions()
+    suggestItems = []
+    box.innerHTML = frequent.length && document.activeElement?.id === 'quickShopInput'
+      ? `<div class="suggest-box usual-box"><p class="usual-label">Lo de siempre</p><div class="chip-row is-wrap">${frequent.map((x, i) => `<button type="button" class="suggestion" onmousedown="event.preventDefault()" onclick="addSuggested(${i})">+ ${esc(x.name)}</button>`).join('')}</div></div>`
+      : ''
+    return
+  }
   if (parsed.length !== 1 || parsed[0].name.length < 2 || /[,;\n]/.test(shopText) || isOffline) { box.innerHTML = ''; suggestItems = []; return }
   const q = parsed[0].name
   const usual = usualMatches(q)
@@ -1482,12 +1456,12 @@ function suggestHtml(usual, result) {
   const items = result?.items || []
   const cheapest = Math.min(...items.filter((p) => p.refPrice).map((p) => p.refPrice))
   return `<div class="suggest-box" role="listbox" aria-label="Sugerencias">
-    ${usual.map((m, i) => `<button type="button" class="sug-row" onclick="addUsual(${i})">
+    ${usual.map((m, i) => `<button type="button" class="sug-row" onmousedown="event.preventDefault()" onclick="addUsual(${i})">
       <span class="pthumb pthumb-icon" aria-hidden="true">${shopCat(m.category).emoji}</span>
       <span class="sug-copy"><span class="sug-name">${esc(m.name)}</span><span class="sug-sub"><span class="mini-tag tag-usual">Lo de siempre</span>${m.store ? ` ${esc(m.store)}` : ''}</span></span>
     </button>`).join('')}
     ${!result ? [1, 2, 3].map(() => `<div class="sug-row">${skel('skel-thumb')}<span class="sug-copy">${skel('skel-line w80')}${skel('skel-line w40')}</span>${skel('skel-line w20')}</div>`).join('') : ''}
-    ${items.map((p, i) => `<button type="button" class="sug-row" onclick="addSuggestProduct(${i})">
+    ${items.map((p, i) => `<button type="button" class="sug-row" onmousedown="event.preventDefault()" onclick="addSuggestProduct(${i})">
       ${productThumb(p)}
       <span class="sug-copy"><span class="sug-name">${esc(p.name)}</span>
         <span class="sug-sub">${p.refPrice === cheapest ? `<span class="mini-tag tag-best">Más barato por ${esc(p.refFormat || 'ud')}</span> ` : ''}${p.discounted ? '<span class="mini-tag tag-offer">Oferta</span> ' : ''}${p.refPrice ? `${money(p.refPrice)}/${esc(p.refFormat || 'ud')}` : ''}</span></span>
@@ -1495,6 +1469,11 @@ function suggestHtml(usual, result) {
     </button>`).join('')}
     ${result && !items.length && !usual.length ? '<p class="sug-empty">No lo encontramos en las tiendas. Pulsa «Añadir» para apuntarlo tal cual.</p>' : ''}
   </div>`
+}
+function hideComposerExtras() {
+  if (document.activeElement?.id === 'quickShopInput') return
+  const box = document.getElementById('shopSuggest')
+  if (box && !shopText.trim()) box.innerHTML = ''
 }
 function addUsual(index) {
   const m = usualMatches(parseShopText(shopText)[0]?.name || '')[index]
@@ -2032,95 +2011,137 @@ async function applyPricePlan() {
   } catch (e) { toast(e.message, 'error') }
 }
 
-function renderShopping() {
-  const pending = filterByStore(DATA.shopping.filter((i) => i.status === 'pending'))
-  const bought = filterByStore(DATA.shopping.filter((i) => i.status === 'bought'))
-  const stores = knownStores()
-  const parsedCount = parseShopText(shopText).length
-  const frequent = frequentSuggestions()
+// Cabecera de las pantallas secundarias de Compras (Tiendas, Menú).
+function shopSubHead(title) {
+  return `<div class="list-head"><button type="button" class="icon-round" onclick="setShopMode('list')" aria-label="Volver a la lista">‹</button><h2 class="list-title" id="shoppingTitle">${esc(title)}</h2><span></span></div>`
+}
 
+function renderShopping() {
+  if (shopMode === 'explore') {
+    if (!explore.items.length && !explore.loading) setTimeout(() => loadExplore(), 0)
+    return `<section class="panel shop" aria-labelledby="shoppingTitle">${shopSubHead('Tiendas')}${renderExploreShop()}</section>`
+  }
+  if (shopMode === 'menu' && isFull()) {
+    return `<section class="panel shop" aria-labelledby="shoppingTitle">${shopSubHead('Menú semanal')}${renderMenu()}</section>`
+  }
+  const pending = filterByStore(DATA.shopping.filter((i) => i.status === 'pending'))
+  const bought = DATA.shopping.filter((i) => i.status === 'bought')
   let groups
   if (shopView === 'store') {
-    groups = [...stores, ''].map((s) => ({
-      title: `<b aria-hidden="true">🏬</b> ${s ? esc(s) : 'Sin tienda'}`,
-      items: pending.filter((i) => (s ? itemStores(i)[0] === s : !itemStores(i).length)),
-    }))
+    groups = [...knownStores(), ''].map((s) => ({ title: s || 'Sin tienda', items: pending.filter((i) => (s ? itemStores(i)[0] === s : !itemStores(i).length)) }))
   } else {
     const cats = DATA.categories?.shop || []
     const known = new Set(cats.map((c) => c.slug))
-    groups = cats.map((c) => ({
-      title: `<b aria-hidden="true">${esc(c.emoji || '📦')}</b> ${esc(c.label)}`,
-      items: pending.filter((i) => (known.has(i.category) ? i.category === c.slug : c.slug === 'otros')),
-    }))
+    groups = cats.map((c) => ({ title: `${c.emoji || '📦'}  ${c.label}`, items: pending.filter((i) => (known.has(i.category) ? i.category === c.slug : c.slug === 'otros')) }))
   }
   groups = groups.filter((g) => g.items.length)
   groups.forEach((g) => g.items.sort((a, b) => (b.priority - a.priority) || a.name.localeCompare(b.name, 'es')))
-
-  const modeTabs = `
-    <div class="shop-tabs" role="tablist" aria-label="Compras">
-      <button type="button" role="tab" aria-selected="${shopMode === 'list'}" class="${shopMode === 'list' ? 'is-active' : ''}" onclick="setShopMode('list')">🛒 Lista</button>
-      <button type="button" role="tab" aria-selected="${shopMode === 'explore'}" class="${shopMode === 'explore' ? 'is-active' : ''}" onclick="setShopMode('explore')">🏬 Tiendas</button>
-      <button type="button" role="tab" aria-selected="${shopMode === 'menu'}" class="${shopMode === 'menu' ? 'is-active' : ''}" onclick="setShopMode('menu')">${isFull() ? '🍽️' : '🔒'} Menú</button>
-    </div>`
-  if (shopMode === 'explore') {
-    if (!explore.items.length && !explore.loading) setTimeout(() => loadExplore(), 0)
-    return `<section class="panel shop" aria-labelledby="shoppingTitle"><h2 class="sr-only" id="shoppingTitle">Productos de cada tienda</h2>${modeTabs}${renderExploreShop()}</section>`
-  }
   if (pending.length) setTimeout(() => refreshShopPrices(), 0)
-  if (shopMode === 'menu' && isFull()) {
-    return `<section class="panel shop" aria-labelledby="shoppingTitle"><h2 class="sr-only" id="shoppingTitle">Menú semanal</h2>${modeTabs}${renderMenu()}</section>`
-  }
+  setTimeout(bindShopSwipes, 0)
+  const estimate = shopPrices?.available && shopPrices.best ? shopPrices.best.total : 0
   return `
-    <section class="panel shop" aria-labelledby="shoppingTitle">
-      <h2 class="sr-only" id="shoppingTitle">Lista de la compra</h2>
-      ${modeTabs}
-      <form class="shop-adder" onsubmit="addFromBar(event)" autocomplete="off">
-        <div class="quick-form">
-          <input id="quickShopInput" type="text" autocomplete="off" enterkeyhint="done" value="${esc(shopText)}" oninput="shopTextChanged(this.value)" placeholder="¿Qué falta? Ej. 2 leche, pan…" class="quick-input" aria-label="Añadir productos" />
-          <button id="shopAddBtn" type="submit" class="btn-primary" ${parsedCount ? '' : 'disabled'}>${parsedCount > 1 ? `Añadir ${parsedCount}` : 'Añadir'}</button>
+    <section class="panel shop shop-clean" aria-labelledby="shoppingTitle">
+      <div class="list-head">
+        <div class="list-head-copy">
+          <h2 class="list-title" id="shoppingTitle">Compra</h2>
+          <button type="button" class="list-summary" onclick="${pending.length ? 'openPricePlan()' : ''}" ${pending.length ? '' : 'disabled'}>
+            ${pending.length ? `<b>${pending.length}</b> por comprar${estimate ? ` · unos <b>${money(estimate)}</b>` : shopPricesLoading ? ` · ${skel('skel-chip')}` : ''} <span aria-hidden="true">›</span>` : 'No falta nada'}
+          </button>
         </div>
+        <button type="button" class="icon-round" onclick="openShopMenu()" aria-label="Más opciones de la lista">⋯</button>
+      </div>
+      ${pending.length ? '<button type="button" class="go-shop" onclick="openTrip()"><span aria-hidden="true">🛍️</span> Ir de compras</button>' : ''}
+      ${storeFilter !== 'all' ? `<p class="list-filter">Solo ${storeFilter === '__none' ? 'sin tienda' : esc(storeFilter)} <button type="button" class="link-btn" onclick="setStoreFilter('all')">Ver todo</button></p>` : ''}
+      ${groups.length ? groups.map((g) => `
+        <p class="list-group-title"><span>${esc(g.title)}</span><span>${g.items.length}</span></p>
+        <div class="list-group">${g.items.map(shopRow).join('')}</div>`).join('')
+        : '<div class="list-empty"><b>No falta nada 🎉</b>Escribe abajo lo que se vaya acabando.</div>'}
+      ${bought.length ? `
+        <div class="list-done-head">
+          <button type="button" class="list-done-toggle" onclick="showBought = !showBought; renderView()" aria-expanded="${showBought}">${showBought ? '▾' : '▸'} Comprado (${bought.length})</button>
+          <button type="button" class="link-btn" onclick="clearBought()">Vaciar</button>
+        </div>
+        ${showBought ? `<div class="list-group is-done">${bought.map(shopRow).join('')}</div>` : ''}` : ''}
+      <div class="composer" id="shopComposer">
         <div id="shopSuggest"></div>
         <div id="shopPreview">${shopPreviewHtml()}</div>
-      </form>
-
-      ${frequent.length ? `
-        <div class="shop-suggest">
-          <p class="shop-mini-label">Lo de siempre</p>
-          <div class="chip-row">${frequent.map((s, i) => `<button type="button" onclick="addSuggested(${i})" class="suggestion">+ ${esc(s.name)}</button>`).join('')}</div>
-        </div>` : ''}
-
-      <div class="shop-bar">
-        <div class="seg-pill" role="group" aria-label="Ordenar la lista">
-          <button type="button" onclick="setShopView('aisle')" class="${shopView === 'aisle' ? 'is-active' : ''}" aria-pressed="${shopView === 'aisle'}">Por pasillo</button>
-          <button type="button" onclick="setShopView('store')" class="${shopView === 'store' ? 'is-active' : ''}" aria-pressed="${shopView === 'store'}">Por tienda</button>
-        </div>
-        <span class="panel-hint">${pending.length} por comprar</span>
-        ${pending.length ? '<button type="button" class="btn-whatsapp btn-wa-mini" onclick="shareShoppingWhatsApp()" aria-label="Enviar la lista por WhatsApp">📤 WhatsApp</button>' : ''}
+        <form class="composer-bar" onsubmit="addFromBar(event)" autocomplete="off">
+          <input id="quickShopInput" type="text" autocomplete="off" enterkeyhint="done" value="${esc(shopText)}" oninput="shopTextChanged(this.value)" onfocus="scheduleSuggest()" onblur="setTimeout(hideComposerExtras, 180)" placeholder="Añadir a la lista…" aria-label="Añadir a la lista (puedes escribir varios separados por comas)" />
+          <button id="shopAddBtn" type="submit" class="composer-add" aria-label="Añadir" ${parseShopText(shopText).length ? '' : 'disabled'}>+</button>
+        </form>
       </div>
-      ${pending.length ? `<button type="button" class="trip-cta" onclick="openTrip()"><span aria-hidden="true">🛍️</span><span><strong>Ir de compras</strong><span class="trip-cta-sub">Desliza cada producto mientras llenas el carro</span></span><span class="chev" aria-hidden="true">›</span></button>` : ''}
-      ${basketCardHtml(pending.length)}
-      ${stores.length ? `
-        <div class="chip-row shop-filters" role="group" aria-label="Filtrar por tienda">
-          ${[['all', 'Todas'], ...stores.map((s) => [s, s]), ['__none', 'Sin tienda']].map(([k, v], idx) => `
-            <button type="button" class="chip-filter ${storeFilter === k ? 'is-active' : ''}" aria-pressed="${storeFilter === k}"
-              onclick="setStoreFilter(${k === 'all' || k === '__none' ? `'${k}'` : `knownStores()[${idx - 1}]`})">${esc(v)}</button>`).join('')}
-        </div>` : ''}
-
-      ${groups.length ? groups.map((g) => `
-        <div class="group-head">${g.title}<i></i></div>
-        ${g.items.map(shopRow).join('')}
-      `).join('') : '<p class="empty">No falta nada por comprar 🎉</p>'}
-
-      ${bought.length ? `
-        <div class="bought-box">
-          <div class="bought-head">
-            <p class="section-label">En el carro · ${bought.length}</p>
-            <button onclick="clearBought()" class="link-btn">Vaciar</button>
-          </div>
-          ${bought.map(shopRow).join('')}
-        </div>` : ''}
     </section>
   `
+}
+let showBought = false
+
+// Menú «⋯»: todo lo que no hace falta ver siempre.
+function openShopMenu() {
+  const stores = knownStores()
+  $('#modalBody').innerHTML = `
+    <div class="seg-control" style="margin-bottom:0.6rem;">
+      <button type="button" class="seg-btn ${shopView === 'aisle' ? 'is-active' : ''}" onclick="setShopView('aisle'); openShopMenu()">Por pasillo</button>
+      <button type="button" class="seg-btn ${shopView === 'store' ? 'is-active' : ''}" onclick="setShopView('store'); openShopMenu()">Por tienda</button>
+    </div>
+    ${stores.length ? `
+      <p class="field-label">Ver solo una tienda</p>
+      <div class="chip-row is-wrap" style="margin-bottom:0.5rem;">
+        ${[['all', 'Todas'], ...stores.map((x) => [x, x]), ['__none', 'Sin tienda']].map(([k, v], idx) => `<button type="button" class="chip-filter ${storeFilter === k ? 'is-active' : ''}" aria-pressed="${storeFilter === k}" onclick="setStoreFilter(${k === 'all' || k === '__none' ? `'${k}'` : `knownStores()[${idx - 1}]`}); closeModal()">${esc(v)}</button>`).join('')}
+      </div>` : ''}
+    <div class="menu-list">
+      <button type="button" class="menu-row" onclick="closeModal(); openPricePlan()"><span aria-hidden="true">💶</span>¿Dónde sale más barato?</button>
+      <button type="button" class="menu-row" onclick="closeModal(); setShopMode('explore')"><span aria-hidden="true">🏬</span>Explorar tiendas</button>
+      <button type="button" class="menu-row" onclick="closeModal(); setShopMode('menu')"><span aria-hidden="true">${isFull() ? '🍽️' : '🔒'}</span>Menú semanal</button>
+      <button type="button" class="menu-row" onclick="closeModal(); shareShoppingWhatsApp()"><span aria-hidden="true">📤</span>Enviar la lista por WhatsApp</button>
+    </div>`
+  openModal('Opciones de la lista')
+}
+
+// Deslizar una fila: a la derecha al carro, a la izquierda se quita (con deshacer).
+function bindShopSwipes() {
+  document.querySelectorAll('.srow-wrap').forEach((wrap) => {
+    const row = wrap.querySelector('.srow')
+    if (!row || row.dataset.bound) return
+    row.dataset.bound = '1'
+    let x0 = null
+    let dx = 0
+    row.addEventListener('pointerdown', (e) => { if (e.target.closest('.srow-check')) return; x0 = e.clientX; dx = 0; row.classList.add('is-dragging') })
+    row.addEventListener('pointermove', (e) => {
+      if (x0 === null) return
+      dx = e.clientX - x0
+      if (Math.abs(dx) > 10) { row.setPointerCapture(e.pointerId); row.style.transform = `translateX(${dx}px)` }
+    })
+    const end = () => {
+      if (x0 === null) return
+      x0 = null
+      row.classList.remove('is-dragging')
+      row.style.transform = ''
+      const id = wrap.dataset.id
+      const bought = wrap.dataset.bought === '1'
+      if (dx > 90) bought ? undoShopping(id) : toggleShopping(id)
+      else if (dx < -90) quickRemoveShopping(id)
+      else if (Math.abs(dx) > 10) row.addEventListener('click', (ev) => ev.stopPropagation(), { capture: true, once: true })
+    }
+    row.addEventListener('pointerup', end)
+    row.addEventListener('pointercancel', end)
+  })
+}
+async function quickRemoveShopping(id) {
+  const item = DATA.shopping.find((x) => x.id === id)
+  if (!item) return
+  try {
+    await api('/shopping/' + id, { method: 'DELETE' })
+    await loadData()
+    toast(`«${item.name}» quitado`, 'ok', {
+      label: 'Deshacer',
+      run: async () => {
+        try {
+          await api('/shopping/bulk', { method: 'POST', body: { items: [{ name: item.name, qty: item.qty, unit: item.unit, category: item.category, stores: itemStores(item) }] } })
+          await loadData()
+        } catch (e) { toast(e.message, 'error') }
+      },
+    })
+  } catch (e) { toast(e.message, 'error') }
 }
 
 // Los − y + cambian al momento en pantalla; el servidor se actualiza un poco

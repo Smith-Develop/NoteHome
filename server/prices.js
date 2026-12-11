@@ -255,7 +255,7 @@ const publicProduct = (p, qty, unit) => ({
 // La combinación de como mucho `maxStores` supermercados que sale más barata.
 // Primero se busca tener precio para el mayor número de productos y, a
 // igualdad, el menor total.
-export function bestPlan(items, chains, maxStores = 2) {
+export function bestPlan(items, chains, maxStores = chains.length) {
   const combos = []
   const walk = (start, picked) => {
     if (picked.length) combos.push([...picked])
@@ -460,7 +460,8 @@ export function registerPriceRoutes(app, { auth, adminAuth, broadcast, clean }) 
       }
       return { id: item.id, name: item.name, qty: item.qty, unit: item.unit, offers }
     })
-    const plan = bestPlan(items, settings.chains, Math.min(2, settings.chains.length))
+    // Se reparte entre todas las tiendas elegidas: cada producto donde sale más barato.
+    const plan = bestPlan(items, settings.chains, settings.chains.length)
     res.json({ ...meta(), settings, chains: CHAINS, items, ...plan })
   })
 
