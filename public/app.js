@@ -5,17 +5,38 @@
 // =========================================================
 const $ = (s) => document.querySelector(s)
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+// Iconos de línea de la interfaz (una sola familia, sin emojis).
+const ICONS = {
+  home: '<path d="M3 11l9-7 9 7"/><path d="M5 10v10h5v-6h4v6h5V10"/>',
+  cart: '<path d="M3 4h2l2.2 11h11l2-8H6.2"/><circle cx="9" cy="20" r="1.4"/><circle cx="17" cy="20" r="1.4"/>',
+  bag: '<path d="M5 8h14l-1 12H6z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/>',
+  tasks: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8.5 12l2.5 2.5 4.5-5"/>',
+  receipt: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6M9 16h3"/>',
+  calendar: '<rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  utensils: '<path d="M7 3v8M5 3v5a2 2 0 0 0 4 0V3M7 11v10"/><path d="M17 3c-2 1-3 4-3 7h3v11"/>',
+  euro: '<path d="M17 6a7 7 0 1 0 0 12"/><path d="M4 10h9M4 14h9"/>',
+  alert: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5M12 16v.5"/>',
+  chev: '<path d="M9 5l7 7-7 7"/>',
+  more: '<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>',
+  share: '<circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M8.2 10.8l7.6-4.4M8.2 13.2l7.6 4.4"/>',
+  store: '<path d="M4 10v10h16V10"/><path d="M3 10l2-6h14l2 6a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0z"/>',
+  tag: '<path d="M3 12V4h8l10 10-8 8z"/><circle cx="7.5" cy="8.5" r="1.3"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+}
+const ic = (name, size = 20) => `<svg class="ui-icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`
+
 // Importes en formato español: 1.234,50 €
 const money = (n) => (Number(n) || 0).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €'
-// ---- tema: oscuro (por defecto), claro o automático según el móvil ----
+// ---- tema: claro (por defecto), oscuro o automático según el móvil ----
 const THEME_KEY = 'notehome.theme'
 const lightQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null
-function themeChoice() { try { return localStorage.getItem(THEME_KEY) || 'dark' } catch { return 'dark' } }
+function themeChoice() { try { return localStorage.getItem(THEME_KEY) || 'light' } catch { return 'light' } }
 function applyTheme() {
   const choice = themeChoice()
   const light = choice === 'light' || (choice === 'auto' && Boolean(lightQuery?.matches))
   document.documentElement.classList.toggle('theme-light', light)
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', light ? '#f5f4fb' : '#1e1d3b')
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', light ? '#ffffff' : '#141414')
 }
 function setTheme(choice) {
   try { localStorage.setItem(THEME_KEY, choice) } catch { /* sin almacenamiento */ }
@@ -796,18 +817,21 @@ function renderAll() {
   }
 }
 
+const TAB_TITLES = { compras: 'Compra', tareas: 'Tareas', gastos: 'Gastos', agenda: 'Agenda', actividad: 'Actividad' }
 function renderHeader() {
-  $('#houseName').textContent = DATA.household.name
-  // En la cabecera solo se ve, arriba a la derecha, la persona logada.
   const meData = DATA.me
-  // Actividad vive en la campana de la cabecera (la barra inferior es para la agenda).
+  const hour = new Date().getHours()
+  const hello = hour < 13 ? 'Buenos días' : hour < 20 ? 'Buenas tardes' : 'Buenas noches'
+  const isHome = currentTab === 'home'
+  const today = new Date().toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' })
+  $('#headerEyebrow').textContent = isHome ? today.charAt(0).toUpperCase() + today.slice(1) : DATA.household.name
+  $('#houseName').textContent = isHome ? `${hello}, ${meData.name}` : TAB_TITLES[currentTab] || DATA.household.name
+  // Agenda, menú, actividad, familia y ajustes viven en el menú de tu perfil.
+  const unread = currentTab === 'actividad' ? 0 : DATA.unread || 0
   $('#profileBar').innerHTML = `
-    <button onclick="switchTab('actividad')" class="bell-btn ${currentTab === 'actividad' ? 'is-active' : ''}" aria-label="Actividad${DATA.unread ? ` (${DATA.unread} novedades)` : ''}">
-      🔔${DATA.unread && currentTab !== 'actividad' ? `<i class="bell-dot">${DATA.unread > 9 ? '9+' : DATA.unread}</i>` : ''}
-    </button>
-    <button onclick="openSettings()" class="profile is-me" title="${esc(meData.name)} · Familia y ajustes">
-      ${avatar(meData, 28)}
-      <span class="profile-name">${esc(meData.name)}</span>
+    <button onclick="openSettings()" class="me-btn" aria-label="Tu menú: agenda, menú semanal, actividad, familia y ajustes${unread ? ` (${unread} novedades)` : ''}">
+      ${avatar(meData, 40)}
+      ${unread ? `<i class="me-dot">${unread > 9 ? '9+' : unread}</i>` : ''}
     </button>
   `
 }
@@ -839,40 +863,32 @@ async function lookupAndPick(id) {
 }
 
 function renderBadges() {
-  const pendShop = DATA.shopping.filter((i) => i.status === 'pending')
-  $('#badge-compras').textContent = pendShop.length
-  $('#sub-compras').textContent = pendShop.length ? `${pendShop.length} por comprar` : 'Todo comprado'
-
-  const pendTasks = DATA.tasks.filter((t) => !t.isDone)
-  $('#badge-tareas').textContent = pendTasks.length
-  $('#sub-tareas').textContent = pendTasks.length ? `${pendTasks.length} pendientes` : 'Todo hecho'
-
-  const myPending = DATA.summary.expensesPending || 0
-  $('#badge-gastos').textContent = money0(myPending)
-  $('#sub-gastos').textContent = myPending > 0 ? `Tu pendiente: ${money(myPending)}` : 'Estás al día'
-
-  // El número de Actividad son las novedades sin ver, no todo el historial.
-  const unread = currentTab === 'actividad' ? 0 : DATA.unread || 0
-  $('#badge-actividad').textContent = unread
-  $('#badge-actividad').hidden = !unread
-  $('#sub-actividad').textContent = unread ? `${unread} novedad${unread === 1 ? '' : 'es'}` : 'Quién hizo qué'
-
-  ;['compras', 'tareas', 'gastos', 'actividad'].forEach((t) => {
-    const el = document.getElementById('card-' + t)
+  const counts = {
+    compras: DATA.shopping.filter((i) => i.status === 'pending').length,
+    tareas: DATA.tasks.filter((t) => !t.isDone && (t.state === 'overdue' || t.state === 'today') && (!t.assignedTo || t.assignedTo === DATA.me.id)).length,
+  }
+  ;['home', 'compras', 'tareas', 'gastos'].forEach((t) => {
+    const el = document.getElementById('nb-' + t)
     if (!el) return
-    if (t === currentTab) el.classList.add('is-active')
-    else el.classList.remove('is-active')
+    const n = counts[t] || 0
+    el.textContent = n > 99 ? '99+' : n
+    el.hidden = !n
+    const btn = el.closest('.bottom-btn')
+    if (btn) {
+      const label = btn.querySelector('span:last-child')?.textContent || ''
+      btn.setAttribute('aria-label', n ? `${label}, ${n} pendientes` : label)
+    }
   })
   updateFab()
   updateBottomNav()
 }
 
-// El botón flotante solo aparece en tareas y facturas; en inicio, compras
-// y actividad no aporta nada.
+// «Añadir» abre una sola hoja para tarea, gasto o compra. En Compra no hace
+// falta: la barra de añadir ya está a mano.
 function updateFab() {
   const host = document.getElementById('fabHost')
   if (!host) return
-  host.classList.toggle('hidden', !['tareas', 'gastos', 'agenda'].includes(currentTab))
+  host.classList.toggle('hidden', !['home', 'tareas', 'gastos', 'agenda'].includes(currentTab))
 }
 
 // Marca el botón activo de la barra inferior según la pantalla y el botón
@@ -887,7 +903,8 @@ function updateBottomNav() {
     else btn.removeAttribute('aria-current')
   })
   const backBtn = document.getElementById('headerBackBtn')
-  if (backBtn) backBtn.hidden = currentTab === 'home'
+  // Volver solo hace falta en las pantallas que se abren desde el menú del perfil.
+  if (backBtn) backBtn.hidden = !['agenda', 'actividad'].includes(currentTab)
   const dot = document.getElementById('navActivityDot')
   if (dot) dot.hidden = !(DATA && DATA.unread && currentTab !== 'actividad')
 }
@@ -1195,6 +1212,14 @@ function setShopMode(mode) {
   try { localStorage.setItem('notehome.shopMode', mode) } catch { /* sin almacenamiento */ }
   renderView()
 }
+// Desde el menú del perfil: abre el menú semanal dentro de Compra.
+function openWeeklyMenu() {
+  if (!isFull()) return offerUpgrade('menu')
+  if (currentTab === 'compras') return setShopMode('menu')
+  shopMode = 'menu'
+  try { localStorage.setItem('notehome.shopMode', 'menu') } catch { /* sin almacenamiento */ }
+  switchTab('compras')
+}
 function mealAt(date, slot) { return (DATA.meals || []).find((m) => m.date === date && m.slot === slot) }
 function menuWeekDays() {
   const today = dateOf(DATA.today)
@@ -1397,7 +1422,7 @@ async function refreshShopPrices(force = false) {
   shopPricesKey = key
   try { shopPrices = await api('/prices/plan') } catch { shopPrices = null }
   shopPricesLoading = false
-  if (currentTab === 'compras' && shopMode === 'list') renderView()
+  if ((currentTab === 'compras' && shopMode === 'list') || currentTab === 'home') renderView()
 }
 function itemBestOffer(itemId) {
   const it = shopPrices?.items?.find((x) => x.id === itemId)
@@ -2011,7 +2036,14 @@ async function applyPricePlan() {
   } catch (e) { toast(e.message, 'error') }
 }
 
-// Cabecera de las pantallas secundarias de Compras (Tiendas, Menú).
+// Selector de arriba de Compra: la lista de casa o el catálogo de las tiendas.
+function shopModeSeg(mode) {
+  return `<div class="seg-control shop-seg" role="group" aria-label="Qué ver">
+    <button type="button" class="seg-btn ${mode === 'list' ? 'is-active' : ''}" aria-pressed="${mode === 'list'}" onclick="setShopMode('list')">Mi lista</button>
+    <button type="button" class="seg-btn ${mode === 'explore' ? 'is-active' : ''}" aria-pressed="${mode === 'explore'}" onclick="setShopMode('explore')">Tiendas</button>
+  </div>`
+}
+// Cabecera de las pantallas secundarias de Compras (Menú).
 function shopSubHead(title) {
   return `<div class="list-head"><button type="button" class="icon-round" onclick="setShopMode('list')" aria-label="Volver a la lista">‹</button><h2 class="list-title" id="shoppingTitle">${esc(title)}</h2><span></span></div>`
 }
@@ -2019,7 +2051,7 @@ function shopSubHead(title) {
 function renderShopping() {
   if (shopMode === 'explore') {
     if (!explore.items.length && !explore.loading) setTimeout(() => loadExplore(), 0)
-    return `<section class="panel shop" aria-labelledby="shoppingTitle">${shopSubHead('Tiendas')}${renderExploreShop()}</section>`
+    return `<section class="panel shop shop-explore" aria-labelledby="shoppingTitle"><h2 class="vh" id="shoppingTitle">Tiendas</h2>${shopModeSeg('explore')}${renderExploreShop()}</section>`
   }
   if (shopMode === 'menu' && isFull()) {
     return `<section class="panel shop" aria-labelledby="shoppingTitle">${shopSubHead('Menú semanal')}${renderMenu()}</section>`
@@ -2041,21 +2073,22 @@ function renderShopping() {
   const estimate = shopPrices?.available && shopPrices.best ? shopPrices.best.total : 0
   return `
     <section class="panel shop shop-clean" aria-labelledby="shoppingTitle">
+      <h2 class="vh" id="shoppingTitle">Compra</h2>
+      ${shopModeSeg('list')}
       <div class="list-head">
         <div class="list-head-copy">
-          <h2 class="list-title" id="shoppingTitle">Compra</h2>
           <button type="button" class="list-summary" onclick="${pending.length ? 'openPricePlan()' : ''}" ${pending.length ? '' : 'disabled'}>
-            ${pending.length ? `<b>${pending.length}</b> por comprar${estimate ? ` · unos <b>${money(estimate)}</b>` : shopPricesLoading ? ` · ${skel('skel-chip')}` : ''} <span aria-hidden="true">›</span>` : 'No falta nada'}
+            ${pending.length ? `<span class="list-summary-main"><b>${pending.length}</b> por comprar${estimate ? ` · unos <b>${money(estimate)}</b>` : shopPricesLoading ? ` · ${skel('skel-chip')}` : ''}</span><span class="list-summary-link">¿Dónde sale más barato?</span>` : 'No falta nada'}
           </button>
         </div>
-        <button type="button" class="icon-round" onclick="openShopMenu()" aria-label="Más opciones de la lista">⋯</button>
+        <button type="button" class="icon-round" onclick="openShopMenu()" aria-label="Más opciones de la lista">${ic('more')}</button>
       </div>
-      ${pending.length ? '<button type="button" class="go-shop" onclick="openTrip()"><span aria-hidden="true">🛍️</span> Ir de compras</button>' : ''}
+      ${pending.length ? `<button type="button" class="go-shop" onclick="openTrip()">${ic('bag', 22)} Ir de compras</button>` : ''}
       ${storeFilter !== 'all' ? `<p class="list-filter">Solo ${storeFilter === '__none' ? 'sin tienda' : esc(storeFilter)} <button type="button" class="link-btn" onclick="setStoreFilter('all')">Ver todo</button></p>` : ''}
       ${groups.length ? groups.map((g) => `
         <p class="list-group-title"><span>${esc(g.title)}</span><span>${g.items.length}</span></p>
         <div class="list-group">${g.items.map(shopRow).join('')}</div>`).join('')
-        : '<div class="list-empty"><b>No falta nada 🎉</b>Escribe abajo lo que se vaya acabando.</div>'}
+        : '<div class="list-empty"><b>No falta nada</b>Escribe abajo lo que se vaya acabando y aparecerá aquí para todos.</div>'}
       ${bought.length ? `
         <div class="list-done-head">
           <button type="button" class="list-done-toggle" onclick="showBought = !showBought; renderView()" aria-expanded="${showBought}">${showBought ? '▾' : '▸'} Comprado (${bought.length})</button>
@@ -2089,10 +2122,9 @@ function openShopMenu() {
         ${[['all', 'Todas'], ...stores.map((x) => [x, x]), ['__none', 'Sin tienda']].map(([k, v], idx) => `<button type="button" class="chip-filter ${storeFilter === k ? 'is-active' : ''}" aria-pressed="${storeFilter === k}" onclick="setStoreFilter(${k === 'all' || k === '__none' ? `'${k}'` : `knownStores()[${idx - 1}]`}); closeModal()">${esc(v)}</button>`).join('')}
       </div>` : ''}
     <div class="menu-list">
-      <button type="button" class="menu-row" onclick="closeModal(); openPricePlan()"><span aria-hidden="true">💶</span>¿Dónde sale más barato?</button>
-      <button type="button" class="menu-row" onclick="closeModal(); setShopMode('explore')"><span aria-hidden="true">🏬</span>Explorar tiendas</button>
-      <button type="button" class="menu-row" onclick="closeModal(); setShopMode('menu')"><span aria-hidden="true">${isFull() ? '🍽️' : '🔒'}</span>Menú semanal</button>
-      <button type="button" class="menu-row" onclick="closeModal(); shareShoppingWhatsApp()"><span aria-hidden="true">📤</span>Enviar la lista por WhatsApp</button>
+      <button type="button" class="menu-row" onclick="closeModal(); openPricePlan()"><span>${ic('euro')}</span>¿Dónde sale más barato?</button>
+      <button type="button" class="menu-row" onclick="closeModal(); setShopMode('menu')"><span>${ic('utensils')}</span>Menú semanal${isFull() ? '' : ' <small class="menu-lock">Plan Completo</small>'}</button>
+      <button type="button" class="menu-row" onclick="closeModal(); shareShoppingWhatsApp()"><span>${ic('share')}</span>Enviar la lista por WhatsApp</button>
     </div>`
   openModal('Opciones de la lista')
 }
@@ -2309,35 +2341,74 @@ function shortDate(value) {
 
 // ---- Inicio: lo que toca hoy ----
 function renderHomeToday() {
-  const hour = new Date().getHours()
-  const hello = hour < 13 ? 'Buenos días' : hour < 20 ? 'Buenas tardes' : 'Buenas noches'
-  const due = DATA.tasks
-    .filter((t) => !t.isDone && (t.state === 'overdue' || t.state === 'today'))
-    .sort((a, b) => (b.state === 'overdue') - (a.state === 'overdue') || (b.assignedTo === DATA.me.id) - (a.assignedTo === DATA.me.id))
-  const urgent = DATA.shopping.filter((i) => i.status === 'pending' && i.priority).length
-  const myPending = DATA.summary.expensesPending || 0
+  const pending = DATA.shopping.filter((i) => i.status === 'pending')
+  if (pending.length) setTimeout(() => refreshShopPrices(), 0)
+  const estimate = shopPrices?.available && shopPrices.best ? shopPrices.best.total : 0
+  const mineDue = DATA.tasks
+    .filter((t) => !t.isDone && (t.state === 'overdue' || t.state === 'today') && (!t.assignedTo || t.assignedTo === DATA.me.id))
+    .sort((a, b) => (b.state === 'overdue') - (a.state === 'overdue'))
+  const urgent = pending.filter((i) => i.priority)
+  const mine = (DATA.balance || []).filter((d) => d.from === DATA.me.id || d.to === DATA.me.id)
+  const net = mine.reduce((sum, d) => sum + (d.to === DATA.me.id ? d.amount : -d.amount), 0)
+  const toPay = mine.filter((d) => d.from === DATA.me.id)
   const todayEvents = eventsOn(DATA.today)
-  const eventRows = todayEvents.map((e) => `
-    <button type="button" class="today-link" onclick="agendaPick(DATA.today); switchTab('agenda')">📅 <span>${e.time ? `<b>${esc(e.time)}</b> ` : ''}${esc(e.title)}${e.memberIds && e.memberIds.length ? ` · ${esc(eventFor(e))}` : ''}</span><b>›</b></button>
-  `).join('')
-  const rows = due.slice(0, 4).map((t) => `
-    <div class="today-row">
-      <button onclick="handleTaskTap('${t.id}')" class="today-check" aria-label="Completar ${esc(t.title)}"></button>
-      <span class="today-copy">
-        <span class="today-title">${esc(t.title)}</span>
-        <span class="today-meta">${taskMeta(t)}</span>
-      </span>
-    </div>
-  `).join('')
-  const more = due.length > 4 ? `<button onclick="switchTab('tareas')" class="today-more">Ver las ${due.length} tareas de hoy ›</button>` : ''
-  const extra = [
-    urgent ? `<button onclick="switchTab('compras')" class="today-link">🛒 <span>${urgent} ${urgent === 1 ? 'cosa urgente' : 'cosas urgentes'} por comprar</span><b>›</b></button>` : '',
-    myPending > 0.004 ? `<button onclick="switchTab('gastos')" class="today-link">💶 <span>Te toca pagar ${money(myPending)}</span><b>›</b></button>` : '',
+  const shown = mineDue.slice(0, 4)
+  const stat = (tab, num, cap) => `
+    <button type="button" class="stat" onclick="switchTab('${tab}')">
+      <span class="stat-num">${num}</span>
+      <span class="stat-cap">${cap}</span>
+    </button>`
+  const rows = [
+    ...todayEvents.map((e) => `
+      <button type="button" class="today-row today-link" onclick="agendaPick(DATA.today); switchTab('agenda')">
+        <span class="today-ico">${ic('calendar')}</span>
+        <span class="today-copy"><span class="today-title">${esc(e.title)}</span><span class="today-meta">${e.time ? esc(e.time) : 'Todo el día'}${e.memberIds && e.memberIds.length ? ` · ${esc(eventFor(e))}` : ''}</span></span>
+      </button>`),
+    ...shown.map((t) => `
+      <div class="today-row">
+        <button onclick="handleTaskTap('${t.id}')" class="today-check" aria-label="Completar ${esc(t.title)}"></button>
+        <span class="today-copy">
+          <span class="today-title">${esc(t.title)}</span>
+          <span class="today-meta">${taskMeta(t)}</span>
+        </span>
+      </div>`),
+    ...urgent.map((i) => `
+      <div class="today-row">
+        <button onclick="toggleShopping('${i.id}')" class="today-check is-round" aria-label="Marcar ${esc(i.name)} como comprado"></button>
+        <button type="button" class="today-copy today-open" onclick="switchTab('compras')">
+          <span class="today-title">${esc(i.name)}</span>
+          <span class="today-meta">Urgente · en la lista de la compra</span>
+        </button>
+        <span class="tag tag--urgent">Urgente</span>
+      </div>`),
+    ...toPay.map((d) => `
+      <div class="today-row">
+        <span class="today-ico">${ic('euro')}</span>
+        <span class="today-copy"><span class="today-title">Te toca pagar a ${esc(nameOf(d.to))}</span><span class="today-meta">${money(d.amount)}</span></span>
+        <button type="button" class="btn-settle is-pay" onclick="openSettle('${d.from}', '${d.to}')">Pagar</button>
+      </div>`),
   ].join('')
+  const upcoming = []
+  for (let n = 1; n <= 30 && upcoming.length < 3; n++) {
+    const day = plusDays(DATA.today, n)
+    eventsOn(day).forEach((e) => { if (upcoming.length < 3) upcoming.push({ e, day }) })
+  }
   return `
-    <p class="today-hello">${hello}, ${esc(DATA.me.name)}</p>
-    <p class="today-sub">${due.length || extra || todayEvents.length ? 'Esto es lo que toca hoy' : 'Todo al día 🎉 No hay nada pendiente para hoy.'}</p>
-    ${eventRows || rows || extra ? `<div class="today-list">${eventRows}${rows}${more}${extra}</div>` : ''}
+    <div class="stats">
+      ${stat('compras', pending.length, `por comprar${estimate ? ` · unos ${money(estimate)}` : ''}`)}
+      ${stat('tareas', mineDue.length, mineDue.length === 1 ? 'tarea tuya hoy' : 'tareas tuyas hoy')}
+      ${stat('gastos', net > 0.004 ? '+' + money(net) : net < -0.004 ? money(-net) : '0 €', net > 0.004 ? 'te deben' : net < -0.004 ? 'debes' : 'estás en paz')}
+    </div>
+    <h2 class="home-title">Esto es lo que toca hoy</h2>
+    ${rows ? `<div class="today-list">${rows}</div>` : '<div class="home-empty"><b>Todo al día</b>No hay nada pendiente para hoy. Si surge algo, pulsa Añadir.</div>'}
+    ${mineDue.length > shown.length ? `<button onclick="switchTab('tareas')" class="today-more">Ver las ${mineDue.length} tareas de hoy</button>` : ''}
+    ${upcoming.length ? `
+      <div class="home-head"><h2 class="home-title">Próximos días</h2><button type="button" class="link-btn" onclick="switchTab('agenda')">Agenda</button></div>
+      <div class="today-list">${upcoming.map(({ e, day }) => `
+        <button type="button" class="today-row today-link" onclick="agendaPick('${day}'); switchTab('agenda')">
+          <span class="today-ico">${ic('calendar')}</span>
+          <span class="today-copy"><span class="today-title">${esc(e.title)}</span><span class="today-meta">${esc(shortDate(day))}${e.time ? ' · ' + esc(e.time) : ''}</span></span>
+        </button>`).join('')}</div>` : ''}
   `
 }
 
@@ -2369,10 +2440,10 @@ function weekPointsHtml() {
   const max = Math.max(...stats.map((st) => st.total))
   return `
     <div class="week-points" aria-label="Lo que ha hecho cada uno esta semana">
-      <p class="shop-mini-label">Esta semana</p>
+      <p class="week-points-title">Esta semana</p>
       ${stats.slice(0, 6).map((st, i) => {
         const m = memberById(st.memberId)
-        return `<div class="point-row">${avatar(m, 26)}<span class="point-name">${esc(m ? m.name : '?')}${i === 0 ? ' 🏆' : ''}</span>
+        return `<div class="point-row">${avatar(m, 26)}<span class="point-name">${esc(m ? m.name : '?')}</span>
           <span class="point-bar"><i style="width:${Math.round((st.total / max) * 100)}%"></i></span>
           <span class="point-num" title="${st.tasks} tareas y ${st.purchases} compras">${st.total}</span></div>`
       }).join('')}
@@ -2393,18 +2464,18 @@ function renderTasks() {
   return `
     <section class="panel" aria-labelledby="tasksTitle">
       <div class="panel-head">
-        <h2 class="panel-title" id="tasksTitle">Tareas</h2>
+        <h2 class="vh" id="tasksTitle">Tareas</h2>
         <div class="filter-chips" role="group" aria-label="Filtrar tareas">
-          <button onclick="setTaskFilter('all')" class="chip-filter ${taskFilter === 'all' ? 'is-active' : ''}" aria-pressed="${taskFilter === 'all'}">Todas</button>
+          <button onclick="setTaskFilter('all')" class="chip-filter ${taskFilter === 'all' ? 'is-active' : ''}" aria-pressed="${taskFilter === 'all'}">De toda la casa</button>
           <button onclick="setTaskFilter('mine')" class="chip-filter ${taskFilter === 'mine' ? 'is-active' : ''}" aria-pressed="${taskFilter === 'mine'}">Mías${mineCount ? ` (${mineCount})` : ''}</button>
         </div>
       </div>
-      ${weekPointsHtml()}
       ${pending.length === 0 ? `<p class="empty">${taskFilter === 'mine' ? 'No tienes tareas asignadas pendientes 👏' : 'No hay tareas pendientes 👏'}</p>` : ''}
       ${groups.map((g) => `
         <p class="section-label ${g.late ? 'is-late' : ''}">${g.label} · ${g.items.length}</p>
         ${g.items.map((t) => taskRow(t)).join('')}
       `).join('')}
+      ${weekPointsHtml()}
     </section>
   `
 }
@@ -2537,26 +2608,26 @@ function renderExpenses() {
   return `
     <section aria-labelledby="expensesTitle">
       <div class="panel-head">
-        <h2 class="panel-title" id="expensesTitle">Gastos compartidos</h2>
-        ${list.length ? `<button type="button" class="mini-btn" onclick="withPlan('export', exportExpenses)">${isFull() ? '' : '🔒 '}📊 Excel</button>` : '<span class="panel-hint">Añade uno con ＋</span>'}
+        <h2 class="vh" id="expensesTitle">Gastos compartidos</h2>
+        ${list.length ? `<button type="button" class="mini-btn" onclick="withPlan('export', exportExpenses)">${ic('receipt', 16)} Excel${isFull() ? '' : ' · Completo'}</button>` : '<span class="panel-hint">Añade uno con ＋</span>'}
       </div>
       <div class="balance-hero">
         <p>${net > 0.004 ? 'En total te deben' : net < -0.004 ? 'En total debes' : 'Estás en paz con todos'}</p>
         <p class="balance-big ${net > 0.004 ? 'is-plus' : net < -0.004 ? 'is-minus' : ''}">${money(Math.abs(net))}</p>
       </div>
       <div class="debt-list">
-        ${mine.length ? mine.map(debtRow).join('') : '<p class="empty" style="text-align:start;padding:0.9rem 1rem;">No debes nada y nadie te debe nada. 🎉</p>'}
+        ${mine.length ? mine.map(debtRow).join('') : '<p class="empty" style="text-align:start;padding:0.9rem 1.25rem;margin:0;">No debes nada y nadie te debe nada.</p>'}
         ${others.length ? `<button type="button" class="list-link" onclick="showAllDebts = !showAllDebts; renderView()">${showAllDebts ? 'Ocultar' : 'Ver'} las deudas entre los demás (${others.length})</button>` : ''}
         ${showAllDebts ? others.map(debtRow).join('') : ''}
       </div>
-      ${noPayer.length ? `<p class="payer-warning">⚠️ ${noPayer.length === 1 ? 'Un gasto no tiene' : `${noPayer.length} gastos no tienen`} «quién pagó» y no cuenta${noPayer.length === 1 ? '' : 'n'} en el balance. Toca «¿Quién pagó?» para elegirlo.</p>` : ''}
+      ${noPayer.length ? `<p class="payer-warning">${ic('alert', 18)}<span>${noPayer.length === 1 ? 'Un gasto no tiene' : `${noPayer.length} gastos no tienen`} «quién pagó» y no cuenta${noPayer.length === 1 ? '' : 'n'} en el balance. Toca «¿Quién pagó?» para elegirlo.</span></p>` : ''}
       ${budgetHtml(list)}
       ${fixedListHtml()}
       <p class="section-label">Gastos</p>
       ${expensesByMonthHtml(list)}
       ${moves.length ? `
         <p class="section-label">Movimientos</p>
-        <div class="moves">${moves.map((a) => `<p>💸 <span><strong>${esc(a.memberName)}</strong> ${esc(a.title)} · ${relTime(a.createdAt)}</span></p>`).join('')}</div>` : ''}
+        <div class="moves">${moves.map((a) => `<p><span><strong>${esc(a.memberName)}</strong> ${esc(a.title)} · ${relTime(a.createdAt)}</span></p>`).join('')}</div>` : ''}
     </section>
   `
 }
@@ -3605,7 +3676,15 @@ document.addEventListener('click', (e) => {
 
 function renderSettings() {
   const meData = DATA.me
+  const unread = DATA.unread || 0
+  const go = (js) => `closeSettings(); ${js}`
   $('#settingsBody').innerHTML = `
+    <div class="menu-list profile-menu">
+      <button type="button" class="menu-row" onclick="${go("switchTab('agenda')")}"><span>${ic('calendar')}</span><span class="menu-copy">Agenda<small>Planes de la familia</small></span>${ic('chev', 18)}</button>
+      <button type="button" class="menu-row" onclick="${go('openWeeklyMenu()')}"><span>${ic('utensils')}</span><span class="menu-copy">Menú semanal<small>${isFull() ? 'Comidas y cenas de la semana' : 'Plan Completo'}</small></span>${ic('chev', 18)}</button>
+      <button type="button" class="menu-row" onclick="${go("switchTab('actividad')")}"><span>${ic('clock')}</span><span class="menu-copy">Actividad<small>${unread ? `${unread} novedad${unread === 1 ? '' : 'es'}` : 'Quién hizo qué'}</small></span>${unread ? `<i class="menu-badge">${unread > 9 ? '9+' : unread}</i>` : ic('chev', 18)}</button>
+    </div>
+    <p class="settings-group-title">Tu perfil y la casa</p>
     <div class="activity-item" style="margin-bottom:0.8rem;">
       ${avatar(meData, 46)}
       <div class="activity-copy">
