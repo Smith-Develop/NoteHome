@@ -2132,3 +2132,7 @@ html:not(.theme-light) .checkout-art::before { background: #262626; }
 .panel-head:has(> .vh:first-child) { justify-content: flex-end; }
 .panel-head:has(> .vh:first-child) > .filter-chips { flex: 1; }
 .filter-chips .chip-filter { flex: 1; }
+
+/* recordatorio con hora de una tarea */
+.meta-remind { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+.meta-remind .ui-icon { margin-top: -1px; }

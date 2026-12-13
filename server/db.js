@@ -344,6 +344,18 @@ try {
 } catch {
   /* la columna ya existe */
 }
+// Recordatorio con hora de cada tarea («HH:MM» o vacío) y el día en que se
+// envió por última vez, para no mandarlo dos veces el mismo día.
+try {
+  db.exec("ALTER TABLE tasks ADD COLUMN remind_at TEXT NOT NULL DEFAULT ''")
+} catch {
+  /* la columna ya existe */
+}
+try {
+  db.exec('ALTER TABLE tasks ADD COLUMN remind_sent TEXT')
+} catch {
+  /* la columna ya existe */
+}
 
 // Migra la tienda única existente a la lista de tiendas (un producto puede
 // comprarse en varias tiendas). Se conserva `store` como tienda principal.

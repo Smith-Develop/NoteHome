@@ -295,6 +295,7 @@ function serializeTask(task, session) {
     allowNotes: Boolean(task.allow_notes),
     noteOptions,
     rotation,
+    remindAt: task.remind_at || '',
     multiPerDay,
     completionsToday,
     lastNote: lastCompletion?.note || '',
@@ -942,7 +943,17 @@ function readTaskInput(body, householdId, existing = null) {
   const noteOptions = Array.isArray(body.noteOptions)
     ? body.noteOptions.map((option) => clean(option, 40)).filter(Boolean).slice(0, 12)
     : []
-  return { title, notes, category, visibility, recurrence, intervalDays, weekday, allowNotes, multiPerDay, dueDate, assignedTo, memberIds, noteOptions, rotation }
+  const remindAt = TIME_RE.test(String(body.remindAt || '')) ? String(body.remindAt) : ''
+  return { title, notes, category, visibility, recurrence, intervalDays, weekday, allowNotes, multiPerDay, dueDate, assignedTo, memberIds, noteOptions, rotation, remindAt }
+}
+
+// Si la hora del recordatorio ya pasó hoy, se da por enviado: así no llega
+// un aviso nada más guardar la tarea.
+function remindSentFor(remindAt) {
+  if (!remindAt) return null
+  const now = new Date()
+  const [h, m] = remindAt.split(':').map(Number)
+  return now.getHours() * 60 + now.getMinutes() >= h * 60 + m ? dateKey(now) : null
 }
 
 app.post('/api/tasks', auth, (req, res) => {
@@ -965,8 +976,8 @@ app.post('/api/tasks', auth, (req, res) => {
   const id = uid()
   db.prepare(
     `INSERT INTO tasks (id, household_id, title, notes, category, visibility, recurrence, interval_days,
-      weekday, allow_notes, multi_per_day, note_options, rotation, due_date, assigned_to, created_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      weekday, allow_notes, multi_per_day, note_options, rotation, remind_at, remind_sent, due_date, assigned_to, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     req.household.id,
@@ -981,6 +992,8 @@ app.post('/api/tasks', auth, (req, res) => {
     input.multiPerDay ? 1 : 0,
     JSON.stringify(input.noteOptions),
     JSON.stringify(input.rotation),
+    input.remindAt,
+    remindSentFor(input.remindAt),
     input.dueDate,
     input.assignedTo,
     req.session.id,
@@ -1037,7 +1050,7 @@ app.patch('/api/tasks/:id', auth, (req, res) => {
 
   db.prepare(
     `UPDATE tasks SET title=?, notes=?, category=?, visibility=?, recurrence=?, interval_days=?,
-      weekday=?, allow_notes=?, multi_per_day=?, note_options=?, rotation=?, due_date=?, assigned_to=?, archived=0 WHERE id=?`,
+      weekday=?, allow_notes=?, multi_per_day=?, note_options=?, rotation=?, remind_at=?, remind_sent=?, due_date=?, assigned_to=?, archived=0 WHERE id=?`,
   ).run(
     input.title,
     input.notes,
@@ -1050,6 +1063,8 @@ app.patch('/api/tasks/:id', auth, (req, res) => {
     input.multiPerDay ? 1 : 0,
     JSON.stringify(input.noteOptions),
     JSON.stringify(rotation),
+    input.remindAt,
+    remindSentFor(input.remindAt),
     input.dueDate,
     assignedTo,
     task.id,
@@ -2697,7 +2712,14 @@ runPlanMigrations()
 runSiteMigrations()
 scheduleDailyBackups()
 schedulePriceImports()
-startReminders(reminderContext)
+// Para el recordatorio con hora de una tarea: la tarea vista por la casa y
+// las personas activas que pueden verla.
+function taskReminderContext(row) {
+  const members = householdMembers(row.household_id).filter((m) => canSeeTask(m, row))
+  return { task: serializeTask(row, members[0] || {}), memberIds: members.map((m) => m.id) }
+}
+
+startReminders(reminderContext, taskReminderContext)
 // Gastos fijos: al arrancar y cada hora.
 const fixedTick = () => {
   try {

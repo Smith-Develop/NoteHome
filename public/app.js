@@ -2419,6 +2419,7 @@ function taskMeta(t) {
   else if (!t.isDone && t.dueDate && t.state === 'overdue') parts.push(`<span class="meta-late">Atrasada · ${esc(shortDate(t.dueDate))}</span>`)
   else if (!t.isDone && t.dueDate && t.state === 'upcoming') parts.push(esc(shortDate(t.dueDate)))
   if (t.recurrence !== 'none') parts.push(esc(REC_LABEL[t.recurrence] || t.recurrence) + (t.recurrence === 'weekly' && Number.isInteger(t.weekday) && t.weekday >= 0 ? ' (' + WEEKDAYS[t.weekday].toLowerCase() + ')' : ''))
+  if (t.remindAt && !t.isDone) parts.push(`<span class="meta-remind">${ic('clock', 14)} ${esc(t.remindAt)}</span>`)
   const who = t.assignedTo === DATA.me.id ? 'Tú' : esc((memberById(t.assignedTo) || {}).name || 'Asignada')
   if (t.assignedTo && Array.isArray(t.rotation) && t.rotation.length > 1) parts.push(`🔁 Turno de ${t.assignedTo === DATA.me.id ? 'ti' : who}`)
   else if (t.assignedTo) parts.push('👤 ' + who)
@@ -3220,6 +3221,7 @@ function taskDraftFromForm() {
   }
   if ($('#taskAllowNotes')) draft.allowNotes = $('#taskAllowNotes').checked
   if ($('#taskMultiPerDay')) draft.multiPerDay = $('#taskMultiPerDay').checked
+  if ($('#taskRemind')) draft.remindAt = $('#taskRemind').value
   draft.noteOptions = [...noteOptionsDraft]
 }
 
@@ -3258,11 +3260,12 @@ function openTaskModal(taskId) {
         noteOptions: Array.isArray(t.noteOptions) ? [...t.noteOptions] : [],
         memberIds: t.allowedMemberIds || [],
         rotation: Array.isArray(t.rotation) ? [...t.rotation] : [], rotationOn: Array.isArray(t.rotation) && t.rotation.length > 1,
+        remindAt: t.remindAt || '',
       }
     : {
         title: '', notes: '', category: CAT_LABEL.casa ? 'casa' : 'otros', visibility: 'all', recurrence: 'none',
         intervalDays: 1, weekday: -1, dueDate: DATA.today, assignedTo: '', memberIds: [],
-        allowNotes: false, multiPerDay: false, noteOptions: [], rotation: [], rotationOn: false,
+        allowNotes: false, multiPerDay: false, noteOptions: [], rotation: [], rotationOn: false, remindAt: '',
       }
   noteOptionsDraft = [...draft.noteOptions]
   draft.moreOpen = draft.allowNotes || draft.multiPerDay || draft.visibility === 'selected' || Boolean(draft.notes)
@@ -3305,7 +3308,14 @@ function renderTaskModal() {
             <input id="taskInterval" type="number" min="1" max="365" value="${d.intervalDays || 1}" />
           </label>
         ` : ''}
+        <label class="field">
+          <span>Recordármelo a las</span>
+          <input id="taskRemind" type="time" value="${esc(d.remindAt || '')}" onchange="taskDraftFromForm(); renderTaskModal()" aria-describedby="taskRemindHint" />
+        </label>
       </div>
+      <p class="hint" id="taskRemindHint" style="margin:-0.3rem 0 0.5rem;">${d.remindAt
+        ? `Llegará un aviso a las ${esc(d.remindAt)} ${d.recurrence === 'none' ? 'ese día' : 'cada vez que toque'}, si aún no está hecha.${DATA.me.hasPush ? '' : ' Activa las notificaciones en tu menú para recibirlo.'} <button type="button" class="link-btn" style="min-height:0;padding:0;" onclick="draft.remindAt=''; $('#taskRemind').value=''; taskDraftFromForm(); renderTaskModal()">Quitar aviso</button>`
+        : 'Opcional. Elige una hora y te llegará una notificación para hacerla.'}</p>
       <label class="field">
         <span>¿Quién la hace?</span>
         <select id="taskAssigned" onchange="taskDraftFromForm(); renderTaskModal()">
@@ -3434,6 +3444,7 @@ async function submitTask() {
     allowNotes: Boolean(draft.allowNotes),
     multiPerDay: Boolean(draft.multiPerDay),
     noteOptions: draft.allowNotes ? noteOptionsDraft : [],
+    remindAt: draft.remindAt || '',
     memberIds,
   }
   try {

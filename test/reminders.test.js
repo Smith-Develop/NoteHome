@@ -53,3 +53,24 @@ test('tarde: solo las tareas asignadas a esa persona', () => {
   assert.equal(msg.body, 'Sacar la basura y Tender. Márcalas cuando termines.')
   assert.equal(lib.buildReminder('evening', me, [task('Lavar los platos')]), null)
 })
+
+test('recordatorio con hora: solo si toca hoy o va atrasada y no está hecha', () => {
+  const base = { id: 't1', title: 'Sacar la basura', remindAt: '21:00', state: 'today', isDone: false }
+  assert.equal(lib.taskReminderDue(base), true)
+  assert.equal(lib.taskReminderDue({ ...base, state: 'overdue' }), true)
+  assert.equal(lib.taskReminderDue({ ...base, state: 'done', isDone: true }), false)
+  assert.equal(lib.taskReminderDue({ ...base, state: 'upcoming' }), false)
+  assert.equal(lib.taskReminderDue({ ...base, remindAt: '' }), false)
+  assert.equal(lib.taskReminderDue({ ...base, multiPerDay: true, completionsToday: 1 }), false)
+  assert.equal(lib.taskReminderDue({ ...base, multiPerDay: true, completionsToday: 0 }), true)
+})
+
+test('recordatorio con hora: a la persona asignada, o a toda la casa si no tiene', () => {
+  assert.deepEqual(lib.taskReminderRecipients({ assignedTo: 'b' }, ['a', 'b', 'c']), ['b'])
+  assert.deepEqual(lib.taskReminderRecipients({ assignedTo: 'x' }, ['a', 'b']), [])
+  assert.deepEqual(lib.taskReminderRecipients({ assignedTo: null }, ['a', 'b']), ['a', 'b'])
+  const msg = lib.buildTaskReminder({ id: 't1', title: 'Sacar la basura', remindAt: '21:00', state: 'today' })
+  assert.equal(msg.title, 'Sacar la basura')
+  assert.match(msg.body, /21:00/)
+  assert.equal(msg.tag, 'task-remind-t1')
+})
